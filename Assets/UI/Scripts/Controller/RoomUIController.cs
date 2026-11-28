@@ -335,7 +335,7 @@ namespace DefaultNamespace {
             };
 
             // 제네릭 T 타입으로 ConfirmPopupData를 담아서 가동
-            UILoader.Instance.ShowUI<ConfirmPopupData>("Confirm_Popup", data);
+            UILoader.Instance.ShowUI<ConfirmPopupData>(UIKeys.Confirm_Popup, data);
         }
 
         #region Network

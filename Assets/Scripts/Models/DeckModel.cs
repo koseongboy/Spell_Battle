@@ -30,10 +30,13 @@ namespace Models.CardModels
         public override void OnDestroy()
         {
             currentDeck.CollectionChanged -= OnDeckChanged;
+            base.OnDestroy();
         }
 
         private void OnDeckChanged(object sender, NotifyCollectionChangedEventArgs e)
         {
+            // NetworkVariable 쓰기는 서버만 가능 (클라이언트의 로컬 덱은 항상 비어 있음)
+            if (!IsServer) return;
             DeckCount.Value = currentDeck.Count;
         }
 
@@ -95,12 +98,27 @@ namespace Models.CardModels
         [Rpc(SendTo.Server)]
         public void SubmitDeckServerRpc(int[] deckIds)
         {
-            Debug.Log($"덱 초기화 실행됨!");
-            InitializeDeck(deckIds);
+            // 덱은 게임 시작 전 한 번만 제출할 수 있습니다.
+            if (IsDeckReady.Value)
+            {
+                Debug.LogWarning($"[Server] 플레이어 {OwnerClientId}의 중복 덱 제출을 무시합니다.");
+                return;
+            }
+
+            var db = Models.CardDatabases.CardDatabase.Instance;
+            System.Func<int, bool> cardExists = (db != null && db.IsReady) ? db.HasCard : (System.Func<int, bool>)null;
+            List<int> sanitizedDeck = DeckRules.Sanitize(deckIds, cardExists, out int removedCount);
+            if (removedCount > 0)
+            {
+                Debug.LogWarning($"[Server] 플레이어 {OwnerClientId}의 덱에서 규칙 위반 카드 {removedCount}장을 제외했습니다.");
+            }
+
+            InitializeDeck(sanitizedDeck);
             Shuffle();
 
             Debug.Log($"[Server] 플레이어 {OwnerClientId}의 덱 세팅 및 셔플 완료! (총 {DeckCount.Value}장)");
-
+            
+            // 서버 턴 컨트롤러가 감시하고 있는 준비 완료 변수를 true로 바꿉니다!
             IsDeckReady.Value = true;
         }
     }

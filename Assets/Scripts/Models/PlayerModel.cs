@@ -3,39 +3,12 @@ using UnityEngine;
 using System;
 using System.Collections.Generic;
 using Models.TurnModel;
-using Controllers.SpellControllers;
 using Cards.CardUIDatas;
 using Cards.EffectInfos;
 using Models.CardModels;
+using SpellBattle.Core.Rules;
 
 namespace Models.PlayerModels {
-    // 데미지의 출처를 명시
-    public enum DamageType {
-        Direct, // 일반 타격
-        Ignite, // 발화로 인한 도트 데미지
-        Reflect // 반사 데미지
-    }
-
-    // 상태이상 종류
-    public enum StatusType {
-        None,
-        Ignite, // 발화 (불 - 도트뎀)
-        Freeze, // 빙결 (얼음 - 마나 감소 및 스택 폭발)
-        Prophecy, // 예언 (공허 - 공격력 강화 스택)
-        ArcaneStack, // 응축 (비전 - 터뜨려서 데미지 증가)
-        Shield, // 보호막
-
-        // --- 수치 보정(Modifier)용 상태이상: Stacks를 배수/비율 값으로 사용 ---
-        IgniteDamageMultiplier, // 발화 데미지 배수 (분출, 확산용 / 스택=배수)
-        DamageReduction, // 받는 데미지 감소 (암주, 신념용 / 스택=감소율%)
-        DamageReduction_Turn, // 턴 단위 데미지 감소 (Duration = 턴 수)
-        DamageReduction_Hit, // 공격 단위 데미지 감소 (Duration = 남은 횟수)
-        ShieldGainBoost, // 보호막 획득량 증가 (대지모신용 / 스택=증가율%)
-        StatusApplyMultiplier, // 상태이상 부여량 증가 (설옥, 무류용 / 스택=배수)
-        DamageReflect // 반사 (금강, 환각용 / 스택=반사율%)
-    }
-
-    // NetworkList로 동기화하기 위한 상태이상 데이터 (INetworkSerializable + IEquatable 필요)
     public struct StatusData : INetworkSerializable, IEquatable<StatusData> {
         public StatusType Type;
         public int Stacks; // 중첩 수 (Modifier 계열은 배수/비율)
@@ -106,8 +79,13 @@ namespace Models.PlayerModels {
             ActiveStatuses = new NetworkList<StatusData>();
         }
         public static event Action<PlayerModel> OnPlayerDespawned;
-        
 
+        // 턴 종료 시 발화 피해 등 페이즈 효과 연출 요청 (연출 담당이 구독하여 RPC/VFX 처리)
+        public static event Action<PlayerModel, EffectCommands.VFXType, StatusType> OnPhaseVisualEffect;
+
+        // 현재 스폰되어 있는 플레이어 목록 (씬 전체 검색 대신 사용)
+        private static readonly List<PlayerModel> spawnedPlayers = new List<PlayerModel>();
+        public static IReadOnlyList<PlayerModel> SpawnedPlayers => spawnedPlayers;
 
         public override void OnNetworkSpawn() {
             if (IsServer) {
@@ -117,23 +95,14 @@ namespace Models.PlayerModels {
                 MaxMana.Value = defaultMaxMana;
                 CurrentMana.Value = defaultMaxMana;
             }
-            OnPlayerSpawned?.Invoke(this);
-
+            if (!spawnedPlayers.Contains(this)) spawnedPlayers.Add(this);
+            OnPlayerSpawned?.Invoke(this); 
+            
             Debug.Log($"[PlayerModel] {gameObject.name} 스폰 완료, 이벤트 방송 송출!");
-            // SpellController가 이미 존재해 이벤트 구독 전 스폰된 경우를 대비한 직접 등록
-            if (SpellController.Instance != null) {
-                if (IsOwner) {
-                    SpellController.Instance.MyPlayer = this;
-                    Debug.Log("방장 캐릭 턴 매니져에 등록 완료");
-                }
-                else {
-                    SpellController.Instance.EnemyPlayer = this;
-                    Debug.Log("상대 캐릭 턴 매니져에 등록 완료");
-                }
-            }
         }
 
         public override void OnNetworkDespawn() {
+            spawnedPlayers.Remove(this);
             OnPlayerDespawned?.Invoke(this);
             base.OnNetworkDespawn();
         }
@@ -142,60 +111,37 @@ namespace Models.PlayerModels {
         // [서버 전용] 스탯 조작 (주로 EffectCommand에서 호출)
         // ==========================================
 
-        /// <summary>
-        /// 피해 적용. 감소/증폭 보정 → 반사 → 보호막 → 체력 순으로 처리한다.
-        /// </summary>
-        public void TakeDamage(int amount, DamageType dmgType = DamageType.Direct) {
+        public void TakeDamage(int amount, DamageType dmgType = DamageType.Direct, PlayerModel source = null) {
             if (!IsServer) return;
-            int finalDamage = amount;
 
-            // [턴 기반 데미지 감소]
-            int turnReductionPct = GetStatusStack(StatusType.DamageReduction_Turn);
-            if (turnReductionPct > 0) {
-                finalDamage = Mathf.RoundToInt(finalDamage * (100f - turnReductionPct) / 100f);
-            }
+            // 자해(태동, 이치 등)에는 공격자 보정/반사/흡혈을 적용하지 않습니다.
+            bool hasAttacker = source != null && source != this;
 
-            // [횟수 기반 데미지 감소]
-            int hitReductionPct = GetStatusStack(StatusType.DamageReduction_Hit);
-            if (hitReductionPct > 0) {
-                finalDamage = Mathf.RoundToInt(finalDamage * (100f - hitReductionPct) / 100f);
-
-                // 피격 1회마다 남은 횟수(Duration) 1 차감
-                ConsumeStatusCharge(StatusType.DamageReduction_Hit, 1);
-            }
-
-            // [발화 피해 증폭] 분출, 확산 (스택 = 배수)
-            if (dmgType == DamageType.Ignite) {
-                int igniteMultiplier = GetStatusStack(StatusType.IgniteDamageMultiplier);
-                if (igniteMultiplier > 0) {
-                    finalDamage *= igniteMultiplier;
+            var modifiers = new DefenderModifiers {
+                TurnReductionPct = GetStatusStack(StatusType.DamageReduction_Turn),
+                HitReductionPct = GetStatusStack(StatusType.DamageReduction_Hit),
+                IgniteMultiplier = GetStatusStack(StatusType.IgniteDamageMultiplier),
+                ReductionPct = GetStatusStack(StatusType.DamageReduction),
+                ReflectPct = hasAttacker ? GetStatusStack(StatusType.DamageReflect) : 0,
+            };
+            var attacker = hasAttacker
+                ? new AttackerModifiers {
+                    DamageBonusPct = source.GetStatusStack(StatusType.DamageMultiplier),
+                    LifestealPct = source.GetStatusStack(StatusType.Lifesteal),
                 }
-            }
+                : default;
+            DamageResult result = DamageCalculator.Calculate(amount, dmgType, modifiers, Shield.Value, attacker);
 
-            // [받는 피해 감소] 신념, 암주 (스택 = 감소율 %)
-            int damageReductionPct = GetStatusStack(StatusType.DamageReduction);
-            if (damageReductionPct > 0) {
-                finalDamage = Mathf.RoundToInt(finalDamage * (100f - damageReductionPct) / 100f);
-            }
+            // 횟수 기반 데미지 감소는 데미지를 줄인 직후 횟수(Duration) 1 차감
+            if (result.ConsumedHitReduction) ConsumeStatusCharge(StatusType.DamageReduction_Hit, 1);
 
-            // [피해 반사] 금강, 환각 (스택 = 반사율 %). 반사 피해끼리 무한 반사되지 않도록 Direct만 대상
-            int reflectPct = GetStatusStack(StatusType.DamageReflect);
-            if (reflectPct > 0 && dmgType == DamageType.Direct) {
-                int reflectDamage = Mathf.RoundToInt(finalDamage * (reflectPct / 100f));
-                // TODO: 공격자에게 TakeDamage(reflectDamage, DamageType.Reflect) 적용
-            }
+            Shield.Value = result.ShieldAfter;
+            CurrentHealth.Value = Mathf.Max(0, CurrentHealth.Value - result.HealthLoss);
 
-            // 보호막이 먼저 피해를 흡수하고, 초과분만 체력에서 차감
-            if (Shield.Value > 0) {
-                if (Shield.Value >= finalDamage) Shield.Value -= finalDamage;
-                else {
-                    int damageAfterShield = finalDamage - Shield.Value;
-                    Shield.Value = 0;
-                    CurrentHealth.Value = Mathf.Max(0, CurrentHealth.Value - damageAfterShield);
-                }
-            }
-            else {
-                CurrentHealth.Value = Mathf.Max(0, CurrentHealth.Value - finalDamage);
+            if (hasAttacker) {
+                // 반사 피해는 Reflect 타입이므로 다시 반사되지 않습니다.
+                if (result.ReflectDamage > 0) source.TakeDamage(result.ReflectDamage, DamageType.Reflect, this);
+                if (result.LifestealHeal > 0) source.Heal(result.LifestealHeal);
             }
         }
 
@@ -216,17 +162,21 @@ namespace Models.PlayerModels {
             }
         }
 
-        public void ConsumeAllStatus(StatusType type) {
-            if (!IsServer) return;
+        // 해당 상태이상 스택을 모두 제거하고, 제거된 총 스택 수를 반환합니다.
+        public int ConsumeAllStatus(StatusType type) {
+            if (!IsServer) return 0;
 
-            // 순회 중 삭제하므로 인덱스가 밀리지 않도록 역순 순회
+            int consumedStacks = 0;
+            // NetworkList 삭제 시에는 반드시 역순으로 순회해야 인덱스 오류가 발생하지 않습니다.
             for (int i = ActiveStatuses.Count - 1; i >= 0; i--) {
                 if (ActiveStatuses[i].Type == type) {
+                    consumedStacks += ActiveStatuses[i].Stacks;
                     ActiveStatuses.RemoveAt(i);
                 }
             }
 
-            Debug.Log($"[Player {OwnerClientId}] {type} 스택이 모두 소모/기폭되었습니다.");
+            Debug.Log($"[Player {OwnerClientId}] {type} 스택 {consumedStacks}개가 모두 소모/기폭되었습니다.");
+            return consumedStacks;
         }
 
 
@@ -265,19 +215,39 @@ namespace Models.PlayerModels {
         public void AddShield(int amount) {
             if (!IsServer) return;
 
-            int finalAmount = amount;
-
-            // 보호막 획득량 증가율(%) = 상태이상 보정 + 조건부 보정
             int shieldBoostPct = GetStatusStack(StatusType.ShieldGainBoost);
+            Shield.Value = Mathf.Max(0, Shield.Value + DamageCalculator.ApplyShieldBoost(amount, shieldBoostPct));
+        }
 
-            // 지핵: 체력 10 이하일 때 +50%
-            if (CurrentHealth.Value <= 10) shieldBoostPct += 50;
+        // 보호막을 모두 소모하고 소모량을 반환 (황폐)
+        public int ConsumeAllShield() {
+            if (!IsServer) return 0;
+            int consumed = Shield.Value;
+            Shield.Value = 0;
+            return consumed;
+        }
 
-            if (shieldBoostPct > 0) {
-                finalAmount = Mathf.RoundToInt(finalAmount * (1f + (shieldBoostPct / 100f)));
-            }
+        // 마나를 모두 소모하고 소모량을 반환 (광신도)
+        public int ConsumeAllMana() {
+            if (!IsServer) return 0;
+            int consumed = CurrentMana.Value;
+            CurrentMana.Value = 0;
+            return consumed;
+        }
 
-            Shield.Value += finalAmount;
+        // ==========================================
+        // [서버 전용] 이번 게임 동안 사용한 속성별 주문 수 (용오름 등)
+        // ==========================================
+        private readonly Dictionary<Property, int> spellsCastByProperty = new Dictionary<Property, int>();
+
+        public void RecordSpellCast(Property mainProperty) {
+            if (!IsServer || mainProperty == Property.None) return;
+            spellsCastByProperty.TryGetValue(mainProperty, out int count);
+            spellsCastByProperty[mainProperty] = count + 1;
+        }
+
+        public int GetSpellsCastCount(Property property) {
+            return spellsCastByProperty.TryGetValue(property, out int count) ? count : 0;
         }
 
         // ==========================================
@@ -293,8 +263,14 @@ namespace Models.PlayerModels {
         /// </summary>
         public void AddStatus(StatusType type, int stacks, int duration = 1) {
             if (!IsServer) return;
+            if (type == StatusType.None || stacks == 0) {
+                Debug.LogWarning($"[Player {OwnerClientId}] 유효하지 않은 상태이상 부여를 무시합니다. ({type}, {stacks}스택)");
+                return;
+            }
 
             if (type == StatusType.Ignite) {
+                // 지속시간 0 이하의 발화는 영원히 만료되지 않으므로 최소 1턴으로 보정
+                if (duration <= 0) duration = 1;
                 ActiveStatuses.Add(new StatusData { Type = type, Stacks = stacks, Duration = duration });
                 Debug.Log($"[Player {OwnerClientId}] {type} 별도 부여됨! ({duration}턴)");
                 return;
@@ -393,7 +369,10 @@ namespace Models.PlayerModels {
         // ==========================================
         // [서버 전용] 카드 이동 (CardMovementCommand에서 호출)
         // ==========================================
-        public void ProcessCardMovement(EffectType moveType, int count, string specificCardId = "") {
+        /// <param name="sourceCardId">효과를 발동한 카드 ID (ShuffleSelfToDeck)</param>
+        /// <param name="propertyFilter">대상 카드 속성 필터 (ShuffleGraveToDeck, None이면 제한 없음)</param>
+        public void ProcessCardMovement(EffectType moveType, int count, string specificCardId = "",
+            int sourceCardId = -1, Property propertyFilter = Property.None) {
             if (!IsServer) return;
 
             switch (moveType) {
@@ -418,22 +397,49 @@ namespace Models.PlayerModels {
 
                         Deck.Shuffle();
                     }
+                    else {
+                        Debug.LogWarning($"[Player {OwnerClientId}] 섞어 넣을 카드 ID '{specificCardId}'를 해석할 수 없습니다.");
+                    }
 
+                    break;
+
+                case EffectType.ShuffleSelfToDeck:
+                    if (sourceCardId >= 0) Deck.InsertCard(sourceCardId, shuffleAfter: true);
+                    break;
+
+                case EffectType.ShuffleGraveToDeck:
+                    var db = Models.CardDatabases.CardDatabase.Instance;
+                    for (int i = 0; i < count; i++) {
+                        bool taken = Graveyard.TryTakeRandomCard(
+                            id => propertyFilter == Property.None || db.GetCardById(id)?.Prop == propertyFilter,
+                            out int graveCardId);
+                        if (!taken) break;
+                        Deck.InsertCard(graveCardId, shuffleAfter: false);
+                    }
+                    Deck.Shuffle();
                     break;
 
                 case EffectType.DiscardRandom:
                     for (int i = 0; i < count; i++) {
                         int discardedId = Hand.DiscardRandomCardFromServer();
-                        if (discardedId != -1) {
-                            // TODO: Graveyard.AddCardToGraveyard(discardedId) 연동
-
-                            // 버려진 카드는 공개 정보이므로 양측에 알림
-                            NotifyCardDiscardedClientRpc(discardedId);
-                        }
+                        if (discardedId == -1) break;
+                        DiscardToGraveyard(discardedId);
                     }
 
                     break;
+
+                case EffectType.DestroyAllHand:
+                    foreach (int cardId in new List<int>(Hand.ServerHand)) {
+                        if (Hand.RemoveCardFromServerHand(cardId)) DiscardToGraveyard(cardId);
+                    }
+                    break;
             }
+        }
+
+        private void DiscardToGraveyard(int cardId) {
+            Graveyard.AddCardToGraveyard(cardId);
+            // 버려진 카드는 모두가 알아야 하므로 전체 클라이언트에게 알림
+            NotifyCardDiscardedClientRpc(cardId);
         }
 
         // ==========================================
@@ -500,19 +506,14 @@ namespace Models.PlayerModels {
         }
 
         private ulong GetEnemyClientId() {
-            return OwnerClientId == 0 ? 1ul : 0ul;
+            var turn = Models.TurnModel.TurnModel.Instance;
+            return OwnerClientId == turn.HostId.Value ? turn.GuestId.Value : turn.HostId.Value;
         }
 
-        // 커맨드 외부(턴 종료 처리 등)에서 발생한 VFX를 호스트·게스트 양쪽에 재생
+        // 커맨드 외부(턴 종료 처리 등)에서 발생한 VFX 요청. 구독자(SpellController)가 호스트·게스트 양쪽에 재생
         private void BroadcastPhaseVFX(EffectCommands.VFXType vfxType, StatusType statusType = StatusType.None)
         {
-            // 게스트: RPC (SendTo.NotServer)
-            SpellController.Instance.PlayVisualEffectClientRpc(vfxType, statusType, this.NetworkObjectId);
-
-            // 호스트: 로컬에서 직접 재생 (턴 처리를 막지 않도록 대기하지 않음)
-            if (Managers.VFX.BattleVFXManager.Instance != null) {
-                StartCoroutine(Managers.VFX.BattleVFXManager.Instance.PlayVFXRoutine(vfxType, statusType, this));
-            }
+            OnPhaseVisualEffect?.Invoke(this, vfxType, statusType);
         }
         
         

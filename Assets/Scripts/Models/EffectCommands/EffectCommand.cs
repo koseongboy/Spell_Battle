@@ -1,8 +1,8 @@
 using System;
+using Cards.CardUIDatas;
 using Cards.EffectInfos;
 using UnityEngine;
 using Models.PlayerModels;
-using Cards.PlayableCards;
 using StatusType = Models.PlayerModels.StatusType;
 using System.Collections;
 
@@ -25,49 +25,51 @@ namespace Models.EffectCommands
         LateSystem = 100       // 턴 즉시 종료 등 마지막에 처리할 효과 (예: 대격변)
     }
 
-    /// <summary>
-    /// 카드 효과 하나를 표현하는 커맨드 (Command 패턴).
-    /// SpellPayload가 카드들로부터 커맨드를 수집해 Priority 순으로 정렬한 뒤,
-    /// 서버에서 ExecuteRoutine으로 VFX 연출과 실제 수치 적용을 순차 실행한다.
-    /// </summary>
+    // 커맨드 실행 전 연출(VFX/RPC)을 담당하는 쪽. 커맨드(모델)는 연출 구현을 직접 알지 못합니다.
+    public interface IBattleEffectPresenter
+    {
+        IEnumerator PlayEffect(VFXType vfxType, StatusType relatedStatus, PlayerModel target);
+    }
+    
     public abstract class EffectCommand : IComparable<EffectCommand>
     {
-
         protected PlayerModel target;
+
+        // 효과를 발동한 플레이어 (피해 증가/반사/흡혈 계산에 사용). 팩토리가 설정합니다.
+        public PlayerModel Source { get; set; }
+
         public virtual CommandPriority Priority => CommandPriority.DamageAndHeal;
         public virtual VFXType MyVFXType => VFXType.None;
         public virtual StatusType RelatedStatus => StatusType.None;
+        protected virtual PlayerModel VFXTarget => target;
+
         public EffectCommand(PlayerModel target)
         {
             this.target = target;
         }
 
-        /// <summary>
-        /// [서버] VFX 연출 후 효과를 적용한다.
-        /// 게스트에게는 RPC로 연출을 지시하고, 호스트는 연출이 끝날 때까지 대기해 화면과 수치 변화 시점을 맞춘다.
-        /// </summary>
-        public virtual IEnumerator ExecuteRoutine(float multiplier = 1.0f)
+        public virtual IEnumerator ExecuteRoutine(float multiplier = 1.0f, IBattleEffectPresenter presenter = null)
         {
-            if (MyVFXType != VFXType.None)
+            // 1. 연출 담당에게 VFX 재생을 요청하고 끝날 때까지 기다립니다.
+            if (presenter != null && MyVFXType != VFXType.None && VFXTarget != null)
             {
-                Controllers.SpellControllers.SpellController.Instance.PlayVisualEffectClientRpc(MyVFXType, RelatedStatus, target.NetworkObjectId);
-
-                yield return Managers.VFX.BattleVFXManager.Instance.PlayVFXRoutine(MyVFXType, RelatedStatus, target);
-
+                yield return presenter.PlayEffect(MyVFXType, RelatedStatus, VFXTarget);
             }
 
+            // 2. 이펙트 재생이 끝나면 실제 데미지/힐 로직을 실행합니다.
             Execute(multiplier);
         }
-
-        /// <param name="multiplier">AI 영창 평가 점수로부터 환산된 효과 배율</param>
-        protected abstract void Execute(float multiplier = 1.0f);
-
-        // List.Sort()에서 Priority 오름차순 정렬에 사용
+        
+        protected abstract void Execute(float multiplier = 1.0f); //multiplier는 llm 평가 받고 곱해지는 계수
+        
+        // C# 내장 Sort()를 위한 비교 로직
         public int CompareTo(EffectCommand other)
         {
             if (other == null) return 1;
             return Priority.CompareTo(other.Priority);
         }
+
+        protected static int Scale(int value, float multiplier) => Mathf.RoundToInt(value * multiplier);
     }
 
     // [1] 데미지 커맨드 (만조, 붕괴, 갈망 등 모든 데미지)
@@ -79,13 +81,12 @@ namespace Models.EffectCommands
 
         public DamageCommand(PlayerModel target, int amount) : base(target)
         {
-            this.target = target;
             this.amount = amount;
         }
 
         protected override void Execute(float multiplier = 1.0f) 
         { 
-            target.TakeDamage(Mathf.RoundToInt(amount * multiplier)); 
+            target.TakeDamage(Scale(amount, multiplier), DamageType.Direct, Source); 
         }
     }
 
@@ -98,13 +99,12 @@ namespace Models.EffectCommands
 
         public HealCommand(PlayerModel target, int amount) : base(target)
         {
-            this.target = target;
             this.amount = amount;
         }
 
         protected override void Execute(float multiplier = 1.0f) 
         { 
-            target.Heal(Mathf.RoundToInt(amount * multiplier)); 
+            target.Heal(Scale(amount, multiplier)); 
         }
     }
 
@@ -112,19 +112,17 @@ namespace Models.EffectCommands
     public class ShieldCommand : EffectCommand
     {
         public override CommandPriority Priority => CommandPriority.StatusApply;
-        private PlayerModel target;
         private int amount;
         public override VFXType MyVFXType => VFXType.Shield;
 
         public ShieldCommand(PlayerModel target, int amount) : base(target)
         {
-            this.target = target;
             this.amount = amount;
         }
 
         protected override void Execute(float multiplier = 1.0f) 
         { 
-            target.AddShield(Mathf.RoundToInt(amount * multiplier)); 
+            target.AddShield(Scale(amount, multiplier)); 
         }
     }
 
@@ -140,7 +138,6 @@ namespace Models.EffectCommands
 
         public AddStatusCommand(PlayerModel target, StatusType status, int stack, int duration) : base(target)
         {
-            this.target = target;
             this.status = status;
             this.stack = stack;
             this.duration = duration;
@@ -148,32 +145,40 @@ namespace Models.EffectCommands
 
         protected override void Execute(float multiplier = 1.0f) 
         { 
-            // 배율은 스택에만 적용하고 지속 턴 수는 고정 (턴 수가 늘어나면 밸런스가 급격히 무너짐)
-            target.AddStatus(status, Mathf.RoundToInt(stack * multiplier), duration); 
+            // 스택(중첩수)에 multiplier를 적용합니다. 지속 턴 수(duration)는 곱하지 않는 것이 기획상 안전합니다.
+            target.AddStatus(status, Scale(stack, multiplier), duration); 
         }
     }
 
-    // [5] 상태 이상 즉시 조작/기폭 (홍련, 폭주, 화신, 연성 등)
+    // [5] 상태 이상 소모/기폭 (화신, 연성, 인과, 대폭발)
+    // holder의 해당 상태이상 스택을 모두 소모하고, (소모 스택 × damagePerStack) 만큼 damageTarget에게 피해를 줍니다.
     public class DetonateStatusCommand : EffectCommand
     {
         public override CommandPriority Priority => CommandPriority.StatusDetonate;
         private StatusType status;
+        private int damagePerStack;
+        private PlayerModel damageTarget;
         public override VFXType MyVFXType => VFXType.DetonateStatus;
+        public override StatusType RelatedStatus => status;
 
-        public DetonateStatusCommand(PlayerModel target, StatusType status) : base(target)
+        public DetonateStatusCommand(PlayerModel holder, StatusType status, int damagePerStack = 0, PlayerModel damageTarget = null) : base(holder)
         {
-            this.target = target;
             this.status = status;
+            this.damagePerStack = damagePerStack;
+            this.damageTarget = damageTarget;
         }
 
         protected override void Execute(float multiplier = 1.0f) 
         { 
-            // 소모 트리거이므로 배율 미적용
-            target.ConsumeAllStatus(status); 
+            int consumed = target.ConsumeAllStatus(status);
+            if (damageTarget != null && damagePerStack > 0 && consumed > 0)
+            {
+                damageTarget.TakeDamage(Scale(consumed * damagePerStack, multiplier), DamageType.Direct, Source);
+            }
         }
     }
 
-    // [6] 카드 이동/조작 커맨드 (창궁, 허공, 감시, 폭염 섞어넣기 등)
+    // [6] 카드 이동/조작 커맨드 (창궁, 허공, 침잠, 심연, 대격변 등)
     public class CardMovementCommand : EffectCommand
     {
         public override CommandPriority Priority => CommandPriority.CardMovement;
@@ -181,32 +186,33 @@ namespace Models.EffectCommands
         private EffectType moveType; 
         private int count;
         private string specificCardId;
+        private int sourceCardId;
+        private Property propertyFilter;
 
-        public CardMovementCommand(PlayerModel target, EffectType moveType, int count, string specificCardId = "") : base(target)
+        public CardMovementCommand(PlayerModel target, EffectType moveType, int count, string specificCardId = "",
+            int sourceCardId = -1, Property propertyFilter = Property.None) : base(target)
         {
-            this.target = target;
             this.moveType = moveType;
             this.count = count;
             this.specificCardId = specificCardId;
+            this.sourceCardId = sourceCardId;
+            this.propertyFilter = propertyFilter;
         }
-        // 카드 이동은 파티클 VFX 대신 짧은 대기 후 바로 적용
-        public override IEnumerator ExecuteRoutine(float multiplier = 1.0f)
+
+        public override IEnumerator ExecuteRoutine(float multiplier = 1.0f, IBattleEffectPresenter presenter = null)
         {
             // TODO: DOTween 기반 카드 이동 애니메이션
             yield return new WaitForSeconds(0.1f);
-
             Execute(multiplier);
         }
 
-
-        protected override void Execute(float multiplier = 1.0f)
-        {
-            // 덱/손패/무덤 간 실제 이동과 클라이언트 동기화는 PlayerModel에서 처리
-            target.ProcessCardMovement(moveType, count, specificCardId);
+        protected override void Execute(float multiplier = 1.0f) 
+        { 
+            target.ProcessCardMovement(moveType, count, specificCardId, sourceCardId, propertyFilter); 
         }
     }
 
-    // [7] 마나 조작 커맨드 (명상, 깨우침, 광신도 등)
+    // [7] 마나 조작 커맨드 (명상, 깨우침 등)
     public class ManaCommand : EffectCommand
     {
         public override CommandPriority Priority => CommandPriority.ManaAndSystem;
@@ -214,7 +220,6 @@ namespace Models.EffectCommands
         public override VFXType MyVFXType => amount > 0 ? VFXType.ManaGain : VFXType.ManaLoss;
         public ManaCommand(PlayerModel target, int amount) : base(target)
         {
-            this.target = target;
             this.amount = amount;
         }
 
@@ -232,81 +237,110 @@ namespace Models.EffectCommands
         }
     }
 
-    // [8] 특수 시스템 제어 (대격변의 턴 즉시 종료 등)
+    // [8] 보유 마나를 모두 소모하고 소모량 × perMana 만큼 상태이상 부여 (광신도)
+    public class ConsumeAllManaForStatusCommand : EffectCommand
+    {
+        public override CommandPriority Priority => CommandPriority.ManaAndSystem;
+        public override VFXType MyVFXType => VFXType.ManaLoss;
+        public override StatusType RelatedStatus => status;
+        private StatusType status;
+        private int perMana;
+        private int duration;
+
+        public ConsumeAllManaForStatusCommand(PlayerModel target, StatusType status, int perMana, int duration) : base(target)
+        {
+            this.status = status;
+            this.perMana = perMana;
+            this.duration = duration;
+        }
+
+        protected override void Execute(float multiplier = 1.0f)
+        {
+            int consumed = target.ConsumeAllMana();
+            if (consumed > 0) target.AddStatus(status, consumed * perMana, duration);
+        }
+    }
+
+    // [9] 특수 시스템 제어 (대폭발, 낙원의 턴 즉시 종료 등)
     public class SystemControlCommand : EffectCommand
     {
-        public override CommandPriority Priority => CommandPriority.ManaAndSystem; 
+        public override CommandPriority Priority => CommandPriority.LateSystem; 
         private EffectType systemAction;
+        private Action onEndTurnRequested;
         public override VFXType MyVFXType => VFXType.SystemControl;
 
-        public SystemControlCommand(PlayerModel target, EffectType systemAction) : base(target)
+        public SystemControlCommand(PlayerModel target, EffectType systemAction, Action onEndTurnRequested) : base(target)
         {
             this.systemAction = systemAction;
+            this.onEndTurnRequested = onEndTurnRequested;
         }
 
         protected override void Execute(float multiplier = 1.0f) 
         { 
-            if(systemAction == EffectType.EndTurnInstantly)
+            if (systemAction == EffectType.EndTurnInstantly)
             {
-                // TODO: PhaseManager를 통한 턴 강제 종료 연동
+                onEndTurnRequested?.Invoke();
             }
         }
     }    
     
-    // 실행 시점의 게임 상태를 참조해 피해량을 산출하는 기준값
+    // 실행 시점의 상태로 피해량을 계산하는 값의 종류
     public enum DynamicValueType {
-        None,
-        CurrentShield,         // 현재 보호막
-        WaterSpellsCast,       // 이번 게임에 사용한 물 속성 주문 수
-        ConsumedStatusStack,   // 방금 소모한 상태이상 중첩 수
-        MissingHealth          // 잃은 체력
+        CasterShield,          // 시전자의 현재 보호막 (붕괴)
+        SpellsCastOfProperty,  // 이번 게임에 사용한 특정 속성 주문 수 (용오름)
     }
 
-    // [9] 동적 피해 커맨드: 생성 시점이 아닌 실행 시점의 상태로 피해량을 계산
+    // [10] 동적 피해 커맨드: 생성 시점이 아닌 실행 시점의 상태로 피해량을 계산
     public class DynamicDamageCommand : EffectCommand {
         public override CommandPriority Priority => CommandPriority.DamageAndHeal;
         public override VFXType MyVFXType => VFXType.Damage;
         private DynamicValueType valueType;
-        private float ratio; // 기준값 대비 비율 (30% → 0.3f)
+        private float ratio; // 예: 30%면 0.3f, 주문 수 당 2면 2f
+        private Property property;
 
-        public DynamicDamageCommand(PlayerModel target, DynamicValueType valueType, float ratio) : base(target) {
+        public DynamicDamageCommand(PlayerModel target, DynamicValueType valueType, float ratio, Property property = Property.None) : base(target) {
             this.valueType = valueType;
             this.ratio = ratio;
+            this.property = property;
         }
 
         protected override void Execute(float multiplier = 1.0f) {
-            int calculatedAmount = 0;
-
+            PlayerModel caster = Source ?? target;
+            int baseValue = 0;
+            
+            // 실행되는 순간의 시전자 상태를 읽어와서 계산
             switch (valueType) {
-                case DynamicValueType.CurrentShield:
-                    calculatedAmount = Mathf.RoundToInt(target.Shield.Value * ratio);
+                case DynamicValueType.CasterShield:
+                    baseValue = caster.Shield.Value;
                     break;
-                case DynamicValueType.WaterSpellsCast:
-                    // TODO: 게임 중 사용한 물 속성 주문 수 집계 연동
-                    calculatedAmount = Mathf.RoundToInt(10 /* 임시값 */ * ratio); 
+                case DynamicValueType.SpellsCastOfProperty:
+                    baseValue = caster.GetSpellsCastCount(property);
                     break;
             }
 
-            target.TakeDamage(Mathf.RoundToInt(calculatedAmount * multiplier));
+            int amount = Mathf.RoundToInt(baseValue * ratio * multiplier);
+            if (amount > 0) target.TakeDamage(amount, DamageType.Direct, Source);
         }
     }
-    
-    // [10] 카드 코스트 변경 커맨드
-    public class ModifyCostCommand : EffectCommand {
-        public override CommandPriority Priority => CommandPriority.ManaAndSystem;
-        public override VFXType MyVFXType => amount > 0 ? VFXType.CostUp : VFXType.CostDown;
-        private TargetType cardTargetLocation; // 적용 위치 (손패, 덱, 다음 드로우 등)
-        private int amount;
-        private bool isSetToZero; // true면 amount 대신 코스트를 0으로 고정
 
-        public ModifyCostCommand(PlayerModel target, TargetType location, int amount, bool isSetToZero = false) : base(target) {
-            this.cardTargetLocation = location;
-            this.amount = amount;
-            this.isSetToZero = isSetToZero;
+    // [11] 시전자의 보호막을 모두 소모하여 (소모량 × ratio) 만큼 대상에게 피해 (황폐)
+    public class ConsumeShieldForDamageCommand : EffectCommand
+    {
+        public override CommandPriority Priority => CommandPriority.DamageAndHeal;
+        public override VFXType MyVFXType => VFXType.Damage;
+        private float ratio;
+
+        public ConsumeShieldForDamageCommand(PlayerModel target, float ratio) : base(target)
+        {
+            this.ratio = ratio;
         }
 
-        protected override void Execute(float multiplier = 1.0f) {
-            // TODO: 대상 위치(손패/덱)의 카드 코스트 수정 로직 구현
+        protected override void Execute(float multiplier = 1.0f)
+        {
+            if (Source == null) return;
+            int consumed = Source.ConsumeAllShield();
+            int amount = Mathf.RoundToInt(consumed * ratio * multiplier);
+            if (amount > 0) target.TakeDamage(amount, DamageType.Direct, Source);
         }
     }
 
@@ -317,7 +351,7 @@ namespace Models.EffectCommands
         DoubleStacks    // 현재 스택 2배
     }
 
-    // [11] 상태이상 조작 커맨드 (지속시간 연장, 강제 발동, 스택 증폭)
+    // [12] 상태이상 조작 커맨드 (지속시간 연장, 강제 발동, 스택 증폭)
     public class ManipulateStatusCommand : EffectCommand {
         public override CommandPriority Priority => CommandPriority.StatusDetonate;
         public override VFXType MyVFXType => VFXType.AddStatus;

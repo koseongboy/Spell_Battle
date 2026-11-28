@@ -146,6 +146,7 @@ namespace DefaultNamespace
             if (string.IsNullOrEmpty(myUserId)) 
             {
                 Debug.LogError("[SendServerPitch] 유저 ID가 비어있어 서버에 피치를 전송할 수 없습니다.");
+                CommonUIController.Instance.DoneLoading();
                 return false;
             }
 

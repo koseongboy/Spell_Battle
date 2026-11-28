@@ -102,9 +102,9 @@ namespace DefaultNamespace
                 if (isAutoSuccess) {
                     // 성공 로직
                     await Controllers.LobbyController.LobbyController.Instance.InitializeNetworkAsync();
-                    UILoader.Instance.HideUI("Login_FullScreen");
+                    UILoader.Instance.HideUI(UIKeys.Login_FullScreen);
                     CommonUIController.Instance.ChangeFullScreen("Lobby_FullScreen");
-                    UILoader.Instance.ShowUI("LeftUpper_Common");
+                    UILoader.Instance.ShowUI(UIKeys.LeftUpper_Common);
                 } else {
                     // 실패 로직 (예: 토큰 만료시 로그인 화면 유지)
                     Debug.Log("[TryAutoLogin] 자동 로그인 실패. 다시 로그인하세요.");
@@ -151,9 +151,9 @@ namespace DefaultNamespace
             {
                 await Controllers.LobbyController.LobbyController.Instance.InitializeNetworkAsync();
                 
-                UILoader.Instance.HideUI("Login_FullScreen");
+                UILoader.Instance.HideUI(UIKeys.Login_FullScreen);
                 CommonUIController.Instance.ChangeFullScreen("Lobby_FullScreen");
-                UILoader.Instance.ShowUI("LeftUpper_Common");
+                UILoader.Instance.ShowUI(UIKeys.LeftUpper_Common);
                 if (Mathf.Approximately(await WebServerModel.Instance.GetDefaultPitchAsync(LocalDataManager.Instance.userId), 150f)) {
                     CommonUIController.Instance.ChangeFullScreen("VoiceSetting_FullScreen");
                 }

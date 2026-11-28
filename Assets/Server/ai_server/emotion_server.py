@@ -1,10 +1,13 @@
-from fastapi import FastAPI, UploadFile, File, Form
+from fastapi import FastAPI, UploadFile, File, Form, HTTPException
 from transformers import pipeline
 import librosa
 import numpy as np
 import soundfile as sf
 import io
 import os
+import tempfile
+
+MAX_AUDIO_BYTES = 5 * 1024 * 1024
 
 # 🌟 [치트키] 백그라운드(PM2) 구동 시 우분투 시스템의 ffmpeg를 못 찾는 문제를 완벽 차단
 os.environ["PATH"] += os.pathsep + "/usr/bin"
@@ -28,17 +31,32 @@ async def analyze_audio(
     default_pitch: float = Form(150.0),
     target_words: str = Form("") 
 ):
+    # 0 이하/비정상 기준 피치는 나눗셈 오류를 막기 위해 기본값으로 대체
+    if not np.isfinite(default_pitch) or default_pitch <= 0:
+        default_pitch = 150.0
+
     # 파일 읽기
     audio_bytes = await file.read()
-    data, samplerate = sf.read(io.BytesIO(audio_bytes))
+    if not audio_bytes or len(audio_bytes) > MAX_AUDIO_BYTES:
+        raise HTTPException(status_code=413 if audio_bytes else 400, detail="오디오 파일 크기가 올바르지 않습니다.")
+
+    try:
+        data, samplerate = sf.read(io.BytesIO(audio_bytes))
+    except Exception:
+        raise HTTPException(status_code=400, detail="WAV 파일을 읽을 수 없습니다.")
+
+    # 스테레오 입력은 모노로 변환
+    if data.ndim > 1:
+        data = data.mean(axis=1)
     
     # 16kHz 리샘플링 (Wav2Vec2 및 Whisper 최적화 사양)
     if samplerate != 16000:
         data = librosa.resample(data, orig_sr=samplerate, target_sr=16000)
         samplerate = 16000
 
-    # 동시 요청 충돌을 예방하기 위해 프로세스 ID(PID) 기반 임시 파일명 생성
-    temp_filename = f"temp_{os.getpid()}.wav"
+    # 동시 요청끼리 파일이 덮어써지지 않도록 요청마다 고유한 임시 파일 사용
+    fd, temp_filename = tempfile.mkstemp(suffix=".wav")
+    os.close(fd)
     sf.write(temp_filename, data, samplerate)
     
     try:

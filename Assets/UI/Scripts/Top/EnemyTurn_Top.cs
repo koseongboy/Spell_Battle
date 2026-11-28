@@ -49,7 +49,7 @@ namespace DefaultNamespace
 
             // 7. [페이즈 4: 종료] 모든 연출이 끝나면 비활성화
             _animSequence.OnComplete(() => {
-                UILoader.Instance.HideUI("EnemyTurn_Top");
+                UILoader.Instance.HideUI(UIKeys.EnemyTurn_Top);
             });
         }
 

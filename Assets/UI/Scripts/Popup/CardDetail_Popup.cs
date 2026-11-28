@@ -45,7 +45,7 @@ namespace DefaultNamespace {
 
         private void Awake() {
             if (btn_Close != null) {
-                btn_Close.onClick.AddListener(() => { UILoader.Instance.HideUI("CardDetail_Popup"); });
+                btn_Close.onClick.AddListener(() => { UILoader.Instance.HideUI(UIKeys.CardDetail_Popup); });
             }
 
             if (btn_DetailAdd != null) {
@@ -53,7 +53,7 @@ namespace DefaultNamespace {
                     // 컨트롤러가 넘겨준 '덱에 카드 추가' 함수 실행
                     currentPayload.OnConfirmAdd?.Invoke(currentPayload.CardData);
                     // 완료 후 팝업 닫기
-                    UILoader.Instance.HideUI("CardDetail_Popup");
+                    UILoader.Instance.HideUI(UIKeys.CardDetail_Popup);
                 });
             }
             

@@ -21,9 +21,9 @@ MonoBehaviour:
     Effects:
     - effectType: 10
       targetType: 1
-      value1: 20
-      value2: 1
-      statusType: 0
+      value1: 0
+      value2: 0
+      statusType: 13
       targetProperty: 0
       specificCardId: 
       isAbsoluteValue: 0

@@ -75,12 +75,12 @@ namespace DefaultNamespace {
                 onCancel = () => { }
             };
             
-            UILoader.Instance.ShowUI("Confirm_Popup", data);
+            UILoader.Instance.ShowUI(UIKeys.Confirm_Popup, data);
         }
 
         public void VoiceSettingPressed() {
             CommonUIController.Instance.ChangeFullScreen("VoiceSetting_FullScreen");
-            UILoader.Instance.HideUI("Option_Lobby_Popup");
+            UILoader.Instance.HideUI(UIKeys.Option_Lobby_Popup);
         }
 
         public void TutorialPressed() {
@@ -94,7 +94,7 @@ namespace DefaultNamespace {
                 onCancel = () => { }
             };
 
-            UILoader.Instance.ShowUI("Confirm_Popup", data);
+            UILoader.Instance.ShowUI(UIKeys.Confirm_Popup, data);
         }
 
         public void ExitGamePressed() {
@@ -105,7 +105,7 @@ namespace DefaultNamespace {
                 onCancel = () => { }
             };
 
-            UILoader.Instance.ShowUI("Confirm_Popup", data);
+            UILoader.Instance.ShowUI(UIKeys.Confirm_Popup, data);
         }
 
 
@@ -168,7 +168,7 @@ namespace DefaultNamespace {
             popupRect.DOScale(startScale, animDuration).SetEase(Ease.InQuint);
 
             canvasGroup.DOFade(0f, animDuration).SetEase(Ease.InQuint).OnComplete(() => {
-                UILoader.Instance.HideUI("Option_Lobby_Popup");
+                UILoader.Instance.HideUI(UIKeys.Option_Lobby_Popup);
             });
         }
 

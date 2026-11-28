@@ -145,6 +145,8 @@ namespace Models.CardDatabases
             return new List<PlayableCard>(_cardDictionary.Values);
         }
 
+        public bool HasCard(int id) => _cardDictionary != null && _cardDictionary.ContainsKey(id);
+
         public PlayableCard GetCardById(int id)
         {
             if (_cardDictionary != null && _cardDictionary.TryGetValue(id, out PlayableCard card))

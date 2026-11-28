@@ -29,7 +29,7 @@ MonoBehaviour:
       isAbsoluteValue: 0
       condition: 3
       conditionProperty: 0
-      conditionStatus: 0
+      conditionStatus: 2
       conditionThreshold: 0
       useConditionalValues: 1
       conditionalValue1: -2

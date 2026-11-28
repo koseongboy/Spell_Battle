@@ -37,7 +37,7 @@ MonoBehaviour:
       conditionalEffectType: 0
     - effectType: 1
       targetType: 1
-      value1: 30
+      value1: 1
       value2: 0
       statusType: 0
       targetProperty: 0

@@ -27,7 +27,7 @@ namespace Controllers.PlayerController
 
         public int CurrentHp { get; private set; } = 100;
         public int CurrentMana { get; private set; } = 50;
-        private HashSet<int> _selectedSpellIndices = new HashSet<int>();
+        private List<int> _selectedSpellIndices = new List<int>(); // 선택 순서가 곧 영창 순서이므로 List로 순서 보존
         
         public override void OnNetworkSpawn() {
             // NGO의 스폰 속보다 UI 초기화보다 빨라져서, 준비될 때까지 기다리게 함
@@ -44,6 +44,8 @@ namespace Controllers.PlayerController
                     yield return null; 
                 }
 
+                TurnModel.Instance.OnPhaseChangedEvent += HandlePhaseChange;
+
                 // 2. 준비되자마자 서버로 즉시 덱 제출! (이제 MatchManager가 다음으로 넘어감)
                 if (model.Deck != null)
                 {
@@ -56,48 +58,17 @@ namespace Controllers.PlayerController
 
         public override void OnNetworkDespawn()
         {
-            // 구독 해제 (메모리 누수 방지)
-            
-            // 생각해보니 람다식으로 -= 연산은 안 먹히잖아?
-            
-            // model.CurrentHealth.OnValueChanged -= (oldValue, newValue) => view.UpdateHealth(newValue);
-            // model.CurrentMana.OnValueChanged -= (oldValue, newValue) => view.UpdateMana(newValue);
-            // model.Shield.OnValueChanged -= (oldValue, newValue) => view.UpdateShield(newValue);
-            // model.LastProperty.OnValueChanged -= (oldValue, newValue) => view.UpdateLastProperty(newValue);
-            // model.CurrentHealth.OnValueChanged -= (oldValue, newValue) => playerUI.UpdateHealth(newValue, model.MaxHealth.Value);
-            // model.CurrentMana.OnValueChanged -= (oldValue, newValue) => playerUI.UpdateMana(newValue, model.MaxMana.Value, 10);
-            // model.ActiveStatuses.OnListChanged -= HandleStatusChanged;
-            //
-            // model.CurrentHealth.OnValueChanged -= (oldValue, newValue) => enemyView.UpdateHealth(newValue);
-            // model.CurrentMana.OnValueChanged -= (oldValue, newValue) => enemyView.UpdateMana(newValue);
-            // model.Shield.OnValueChanged -= (oldValue, newValue) => enemyView.UpdateShield(newValue);
-            // model.LastProperty.OnValueChanged -= (oldValue, newValue) => enemyView.UpdateLastProperty(newValue);
-            // model.ActiveStatuses.OnListChanged -= HandleStatusChanged;
-            
             if (TurnModel.Instance != null) TurnModel.Instance.OnPhaseChangedEvent -= HandlePhaseChange;
             if (PlayerUI.Instance != null) PlayerUI.Instance.OnCardClickedAction -= ToggleSpellIndex;
         }
         
         private void HandlePhaseChange(GamePhase phase, bool isMyTurn)
         {
-            // 내 캐릭터 컨트롤러가 아니면 무시
-            if (!IsOwner) return;
-
             // 내 턴이 아니게 되거나, 카드 선택(Select) 페이즈를 벗어나면 선택을 강제 초기화합니다.
+            // (멀리건 UI 표시는 PhaseManager가 담당)
             if (!isMyTurn || phase != GamePhase.Select)
             {
                 ClearSpellSelections();
-            }
-
-            // 멀리건은 선공/후공 상관없이 양쪽 플레이어 모두 진행해야 하므로 isMyTurn을 따지지 않음
-            if (phase == GamePhase.Mulligan)
-            {
-                UILoader.Instance.ShowUI("Mulligan_FullScreen", this);
-            } 
-            // 멀리건이 무사히 끝나고 Draw 페이즈로 넘어가면 화면을 닫음
-            else if (phase == GamePhase.Draw)
-            {
-                UILoader.Instance.HideUI("Mulligan_FullScreen");
             }
         }
 

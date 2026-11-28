@@ -21,18 +21,18 @@ MonoBehaviour:
     Effects:
     - effectType: 10
       targetType: 1
-      value1: 150
-      value2: 1
-      statusType: 0
+      value1: 0
+      value2: 0
+      statusType: 13
       targetProperty: 0
       specificCardId: 
       isAbsoluteValue: 0
       condition: 7
       conditionProperty: 0
       conditionStatus: 0
-      conditionThreshold: 0
+      conditionThreshold: 10
       useConditionalValues: 1
-      conditionalValue1: 150
+      conditionalValue1: 50
       conditionalValue2: 1
       conditionalEffectType: 0
     Keywords: 04000000

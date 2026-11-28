@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using Models.EffectCommands;
 using Models.EvaluationRequests;
 using Models.PlayerModels;
@@ -8,6 +9,7 @@ using Cards.CardUIDatas;
 using Cards.EffectInfos;
 using Cards.PlayableCards;
 using Newtonsoft.Json;
+using SpellBattle.Core.Rules;
 
 namespace Models.SpellPayloads
 {
@@ -34,11 +36,7 @@ namespace Models.SpellPayloads
         {
             pendingCards.Add(card);
             UsedCardIds.Add(card.Id);
-            
-            if (card is PlayableCard playableCard)
-            {
-                AddProperty(playableCard.uiData.property, 1);
-            }
+            AddProperty(card.uiData.property, 1);
         }
         
         /// <summary>
@@ -47,15 +45,27 @@ namespace Models.SpellPayloads
         /// </summary>
         public void CompileSpell(PlayerModel caster, PlayerModel enemy)
         {
+            // 0. 속성 집계 자체를 바꾸는 효과(신비, 해일)를 먼저 반영
+            foreach (var card in pendingCards)
+            {
+                card.ApplyPropertyModifiers(this);
+            }
+
+            // 1. 대기열에 쌓인 속성들을 바탕으로 현재 주문의 메인 속성 최종 확정
             CalculateMainProperty();
 
             foreach (var card in pendingCards)
             {
                 card.ApplyCardEffects(this, caster, enemy);
             }
-
-            // 카드 순서와 무관하게 CommandPriority 순으로 실행되도록 정렬
-            Commands.Sort();
+            
+            // List.Sort는 불안정 정렬이라 같은 우선순위끼리 순서가 섞일 수 있으므로, 추가 순서를 2차 키로 사용
+            Commands = Commands
+                .Select((cmd, index) => (cmd, index))
+                .OrderBy(pair => pair.cmd.Priority)
+                .ThenBy(pair => pair.index)
+                .Select(pair => pair.cmd)
+                .ToList();
         }
 
 
@@ -63,7 +73,16 @@ namespace Models.SpellPayloads
         public void AddWord(string word) => EvalData.Words.Add(word);
         public void AddCommand(EffectCommand cmd) => Commands.Add(cmd);
 
-        // 속성을 count만큼 누적 (최빈값 계산 시 가중치로 작용)
+        // 주문 효과 실행 중 '턴 즉시 종료'가 요청되었는지 (대폭발, 낙원)
+        public bool EndTurnRequested { get; private set; }
+        public void RequestEndTurn() => EndTurnRequested = true;
+
+        // 사용 후 무덤 대신 덱으로 돌아가는 카드 (침잠, 설원, 사역마)
+        private readonly List<int> returnedToDeckCardIds = new List<int>();
+        public void MarkReturnedToDeck(int cardId) => returnedToDeckCardIds.Add(cardId);
+        public bool TryConsumeReturnedToDeck(int cardId) => returnedToDeckCardIds.Remove(cardId);
+
+        // 한 번에 여러 개의 속성을 스택에 넣을 수 있도록 count 매개변수 추가
         public void AddProperty(Property property, int count = 1)
         {
             if (property == Property.None) return;
@@ -98,39 +117,7 @@ namespace Models.SpellPayloads
         // 메인 속성 결정: 강제 지정 > 최빈값 (동률이면 먼저 영창한 속성)
         public void CalculateMainProperty()
         {
-            if (forcedMainProperty.HasValue)
-            {
-                MainProperty = forcedMainProperty.Value;
-                return;
-            }
-
-            if (PropertyHistory.Count == 0)
-            {
-                MainProperty = Property.None;
-                return;
-            }
-
-            Dictionary<Property, int> counts = new Dictionary<Property, int>();
-            foreach (var prop in PropertyHistory)
-            {
-                if (counts.ContainsKey(prop)) counts[prop]++;
-                else counts[prop] = 1;
-            }
- 
-            Property mostFrequent = Property.None;
-            int maxCount = 0;
-
-            // 영창 순서대로 순회하며 '초과'일 때만 갱신하므로 동률이면 먼저 등장한 속성이 유지됨
-            foreach (var prop in PropertyHistory)
-            {
-                if (counts[prop] > maxCount)
-                {
-                    mostFrequent = prop;
-                    maxCount = counts[prop];
-                }
-            }
-
-            MainProperty = mostFrequent;
+            MainProperty = MainPropertyResolver.Resolve(PropertyHistory, forcedMainProperty);
         }
 
         public string ToJson(string audioFilePath = null)

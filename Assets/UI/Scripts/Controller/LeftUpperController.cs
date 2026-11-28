@@ -47,10 +47,10 @@ namespace DefaultNamespace
             bool isLobby = IsLobby();
             
             if (!isOptionOpen) {
-                UILoader.Instance.ShowUI("Option_Lobby_Popup", isLobby);
+                UILoader.Instance.ShowUI(UIKeys.Option_Lobby_Popup, isLobby);
             }
             else {
-                UILoader.Instance.HideUI("Option_Lobby_Popup");
+                UILoader.Instance.HideUI(UIKeys.Option_Lobby_Popup);
             }
             isOptionOpen = !isOptionOpen;
         }

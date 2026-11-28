@@ -4,7 +4,8 @@ using System;
 using System.Collections;
 using Models.PlayerModels;
 using Cards.EffectInfos;
-using DefaultNamespace; // 코루틴을 위해 추가
+using DefaultNamespace;
+using SpellBattle.Core.Audio;
 
 namespace Managers.VoiceManagers
 {
@@ -215,45 +216,89 @@ namespace Managers.VoiceManagers
 
 
         // ==========================================
-        // 🎙️ 마이크 녹음 & 재생 모듈 (기존 동일)
+        // 🎙️ 마이크 녹음 & 재생 모듈
         // ==========================================
+        private const float MicStartTimeoutSeconds = 1.0f;
+
+        // 현재 볼륨 게이지가 읽을 마이크 클립/장치 (테스트 또는 녹음)
+        private AudioClip activeMicClip;
+        private string activeMicDevice;
+        private Coroutine micPlaybackRoutine;
+
+        private bool TryGetMicDevice(out string deviceName)
+        {
+            deviceName = null;
+            if (Microphone.devices.Length == 0)
+            {
+                Debug.LogWarning("[VoiceManager] 사용 가능한 마이크가 없습니다.");
+                return false;
+            }
+            int index = (micDeviceIndex >= 0 && micDeviceIndex < Microphone.devices.Length) ? micDeviceIndex : 0;
+            deviceName = Microphone.devices[index];
+            return true;
+        }
+
         public void StartMicTest()
         {
+            if (isRecording || !TryGetMicDevice(out testDeviceName)) return;
+
             ToggleBGM();
-            if (Microphone.devices.Length == 0) return;
-            testDeviceName = Microphone.devices[micDeviceIndex];
             testAudioSource.clip = Microphone.Start(testDeviceName, true, 1, 44100);
             testAudioSource.loop = true;
             testAudioSource.volume = micVolumeMultiplier; 
-            while (!(Microphone.GetPosition(testDeviceName) > 0)) { }
-            testAudioSource.Play();
+            activeMicClip = testAudioSource.clip;
+            activeMicDevice = testDeviceName;
             isRecording = true;
+            micPlaybackRoutine = StartCoroutine(PlayWhenMicReady(testAudioSource, testDeviceName));
             Debug.Log($"[VoiceManager] 마이크 테스트 시작: {testDeviceName}");
         }
 
         public void StopMicTest()
         {
-            ToggleBGM();
             if (!isRecording) return;
-            testAudioSource.Stop();
+            ToggleBGM();
+            StopMicPlayback();
             Microphone.End(testDeviceName);
+            activeMicClip = null;
             isRecording = false;
+        }
+
+        // 마이크가 실제로 샘플을 쓰기 시작할 때까지 메인 스레드를 막지 않고 기다렸다가 재생합니다.
+        private IEnumerator PlayWhenMicReady(AudioSource source, string deviceName)
+        {
+            float deadline = Time.realtimeSinceStartup + MicStartTimeoutSeconds;
+            while (Microphone.GetPosition(deviceName) <= 0)
+            {
+                if (Time.realtimeSinceStartup > deadline)
+                {
+                    Debug.LogWarning($"[VoiceManager] 마이크({deviceName})가 응답하지 않아 재생을 건너뜁니다.");
+                    yield break;
+                }
+                yield return null;
+            }
+            source.Play();
+        }
+
+        private void StopMicPlayback()
+        {
+            if (micPlaybackRoutine != null) StopCoroutine(micPlaybackRoutine);
+            micPlaybackRoutine = null;
+            if (testAudioSource != null && testAudioSource.isPlaying) testAudioSource.Stop();
         }
 
         public float GetMicVolumeGauge()
         {
-            if (!isRecording || recorder.recordingClip == null) return 0f;
-            string deviceName = recorder.currentDeviceName;
-            int micPosition = Microphone.GetPosition(deviceName);
+            if (!isRecording || activeMicClip == null) return 0f;
+            int micPosition = Microphone.GetPosition(activeMicDevice);
             if (micPosition <= 0) return 0f;
 
             int sampleCount = 256;
             float[] samples = new float[sampleCount];
             int startPosition = micPosition - sampleCount;
             
-            if (startPosition < 0 || startPosition + sampleCount > recorder.recordingClip.samples) return 0f;
+            if (startPosition < 0 || startPosition + sampleCount > activeMicClip.samples) return 0f;
 
-            try { recorder.recordingClip.GetData(samples, startPosition); }
+            try { activeMicClip.GetData(samples, startPosition); }
             catch (System.Exception) { return 0f; }
 
             float sum = 0f;
@@ -268,22 +313,24 @@ namespace Managers.VoiceManagers
         {
             ToggleBGM();
             recorder.StartRecord(micDeviceIndex);
+            activeMicClip = recorder.recordingClip;
+            activeMicDevice = recorder.currentDeviceName;
             isRecording = true; 
-            if(needPlayBack)
+            if (needPlayBack && activeMicClip != null)
             {
-                testAudioSource.clip = recorder.recordingClip;
+                testAudioSource.clip = activeMicClip;
                 testAudioSource.loop = false;
                 testAudioSource.volume = micVolumeMultiplier; 
-                while (!(Microphone.GetPosition(testDeviceName) > 0)) { }
-                testAudioSource.Play();
+                micPlaybackRoutine = StartCoroutine(PlayWhenMicReady(testAudioSource, activeMicDevice));
             }
         }
 
         public byte[] StopRecording()
         {
             ToggleBGM();
-            if (testAudioSource != null && testAudioSource.isPlaying) testAudioSource.Stop();
+            StopMicPlayback();
             isRecording = false; 
+            activeMicClip = null;
             OnMicVolumeChanged?.Invoke(0f); 
             return recorder.StopAndGetWav();
         }
@@ -297,17 +344,7 @@ namespace Managers.VoiceManagers
 
             float[] samples = new float[clip.samples * clip.channels];
             clip.GetData(samples, 0);
-
-            // 파형을 쭉 훑으면서 단 하나라도 기준치 이상의 '진짜 소리'가 있는지 검사합니다.
-            for (int i = 0; i < samples.Length; i++)
-            {
-                if (Mathf.Abs(samples[i]) > silenceThreshold)
-                {
-                    return false; // 진짜 목소리가 하나라도 섞여 있음! (침묵 아님)
-                }
-            }
-
-            return true; // 끝까지 훑었는데 소리가 없음 = 완벽한 침묵
+            return AudioAnalysis.IsSilent(samples, silenceThreshold);
         }
 
         

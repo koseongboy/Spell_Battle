@@ -4,6 +4,7 @@ using Unity.Netcode;
 using UnityEngine;
 using Models.TurnModel;
 using Models.PlayerModels;
+using SpellBattle.Core;
 
 namespace DefaultNamespace {
     /// <summary>
@@ -24,6 +25,7 @@ namespace DefaultNamespace {
         [Header("상태 관리")] private HashSet<ulong> mulliganReadyPlayers = new HashSet<ulong>();
         // ClientId → PlayerModel 캐시. 씬 탐색 없이 O(1)로 조회
         private Dictionary<ulong, PlayerModel> activePlayers = new Dictionary<ulong, PlayerModel>();
+        private bool isRoomInitialized;
 
         private void Awake() {
             if (Instance == null) Instance = this;
@@ -39,9 +41,15 @@ namespace DefaultNamespace {
         #region 1. 방 초기화 및 스폰
 
         private void InitializeRoomAndSpawnPlayers() {
+            if (isRoomInitialized) {
+                Debug.LogWarning("[Server] 방이 이미 초기화되었습니다. 중복 스폰을 방지합니다.");
+                return;
+            }
+
             var connectedClients = NetworkManager.Singleton.ConnectedClientsIds;
 
             if (connectedClients.Count >= 2) {
+                isRoomInitialized = true;
                 TurnModel.Instance.HostId.Value = connectedClients[0];
                 TurnModel.Instance.GuestId.Value = connectedClients[1];
 
@@ -113,9 +121,8 @@ namespace DefaultNamespace {
             PlayerModel firstPlayer = GetPlayerById(firstPlayerId);
             PlayerModel secondPlayer = GetPlayerById(secondPlayerId);
 
-            // 선공 4장, 후공 5장 (후공 보정)
-            for (int i = 0; i < 4; i++) firstPlayer.Deck.DrawCard();
-            for (int i = 0; i < 5; i++) secondPlayer.Deck.DrawCard();
+            for (int i = 0; i < BattleConstants.FirstPlayerInitialHand; i++) firstPlayer.Deck.DrawCard();
+            for (int i = 0; i < BattleConstants.SecondPlayerInitialHand; i++) secondPlayer.Deck.DrawCard();
 
             TurnModel.Instance.FirstPlayerId.Value = firstPlayerId;
             TurnModel.Instance.CurrentTurnPlayerId.Value = firstPlayerId;
@@ -136,10 +143,16 @@ namespace DefaultNamespace {
             ulong clientId = rpcParams.Receive.SenderClientId;
             PlayerModel targetPlayer = GetPlayerById(clientId);
 
+            // 멀리건 단계에서, 플레이어당 한 번만 허용
+            if (targetPlayer == null || TurnModel.Instance.CurrentPhase.Value != GamePhase.Mulligan ||
+                mulliganReadyPlayers.Contains(clientId)) {
+                Debug.LogWarning($"[Server] 플레이어 {clientId}의 비정상 멀리건 요청을 거부합니다.");
+                return;
+            }
+
             List<int> tempPocket = new List<int>();
 
-            // 서버 손패에 실제로 있는 카드만 교체 대상으로 인정
-            foreach (int id in replaceCardIds) {
+            foreach (int id in replaceCardIds ?? new int[0]) {
                 if (targetPlayer.Hand.RemoveCardFromServerHand(id)) tempPocket.Add(id);
             }
 

@@ -5,7 +5,6 @@ using System.Collections.Generic;
 using TMPro;
 using Cards.CardUIDatas;
 using DefaultNamespace;
-using DefaultNamespace.Utilities;
 
 namespace Views.EnemyView 
 {

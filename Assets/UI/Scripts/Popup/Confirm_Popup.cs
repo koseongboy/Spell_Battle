@@ -88,7 +88,7 @@ namespace DefaultNamespace
                 .OnComplete(() =>
                 {
                     onAnimationComplete?.Invoke();
-                    UILoader.Instance.HideUI("Confirm_Popup");
+                    UILoader.Instance.HideUI(UIKeys.Confirm_Popup);
                 });
         }
     }

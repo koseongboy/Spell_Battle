@@ -3,8 +3,6 @@ using Models.SpellPayloads;
 using Models.PlayerModels;
 using Models.CardDatabases;
 using Unity.Netcode;
-using System.Threading.Tasks;
-using DA_Assets.Tools;
 using System.Collections;
 
 public class CardLogicTester : MonoBehaviour
@@ -19,17 +17,20 @@ public class CardLogicTester : MonoBehaviour
     private PlayerModel currentCaster;
     private PlayerModel currentEnemy;
 
+    private bool isRunning;
+
     private void Update()
     {
         // 스페이스바를 누르면 테스트 시작
-        if (Input.GetKeyDown(KeyCode.Space))
+        if (Input.GetKeyDown(KeyCode.Space) && !isRunning)
         {
-            RunTest();
+            StartCoroutine(RunTest());
         }
     }
 
     private IEnumerator RunTest()
     {
+        isRunning = true;
         // 1. 네트워크 호스트 시작 (이미 실행 중이면 패스)
         if (!NetworkManager.Singleton.IsServer)
         {
@@ -80,5 +81,6 @@ public class CardLogicTester : MonoBehaviour
         Debug.Log($"[Test] 결과 - 타겟 발화 스택: {currentEnemy.GetStatusStack(StatusType.Ignite)}");
         Debug.Log($"[Test] 결과 - 타겟 분출(증폭) 스택: {currentEnemy.GetStatusStack(StatusType.IgniteDamageMultiplier)}");
         Debug.Log("=====================================");
+        isRunning = false;
     }
 }

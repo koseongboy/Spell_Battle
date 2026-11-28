@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Specialized;
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using Models.PlayerModels;
@@ -48,10 +49,10 @@ namespace DefaultNamespace
             _model.MaxMana.OnValueChanged += OnMaxManaChanged;
             _model.OnExpectedManaChanged += OnExpectedManaCostChanged;
 
-            _model.ActiveStatuses.OnListChanged += (e) => OnStatusChanged?.Invoke();
+            _model.ActiveStatuses.OnListChanged += HandleStatusListChanged;
             if (_model.Hand != null)
             {
-                _model.Hand.localHand.CollectionChanged += (s, e) => OnHandChanged?.Invoke();
+                _model.Hand.localHand.CollectionChanged += HandleHandCollectionChanged;
             }
         }
 
@@ -63,7 +64,15 @@ namespace DefaultNamespace
             _model.CurrentMana.OnValueChanged -= OnCurrentManaChanged;
             _model.MaxMana.OnValueChanged -= OnMaxManaChanged;
             _model.OnExpectedManaChanged -= OnExpectedManaCostChanged;
+            _model.ActiveStatuses.OnListChanged -= HandleStatusListChanged;
+            if (_model.Hand != null)
+            {
+                _model.Hand.localHand.CollectionChanged -= HandleHandCollectionChanged;
+            }
         }
+
+        private void HandleStatusListChanged(NetworkListEvent<StatusData> e) => OnStatusChanged?.Invoke();
+        private void HandleHandCollectionChanged(object sender, NotifyCollectionChangedEventArgs e) => OnHandChanged?.Invoke();
 
         private void OnHpChanged(int old, int newVal) => UpdateHpProperties();
         private void OnMaxHpChanged(int old, int newVal) => UpdateHpProperties();

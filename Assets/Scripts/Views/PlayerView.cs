@@ -10,7 +10,6 @@ using System.Collections.Generic;
 using Models.CardDatabases;
 using Cards.CardUIDatas;
 using DefaultNamespace;
-using DefaultNamespace.Utilities;
 
 // using TMPro;
 

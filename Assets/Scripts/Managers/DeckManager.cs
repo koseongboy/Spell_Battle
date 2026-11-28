@@ -103,12 +103,8 @@ namespace Managers {
             // ==========================================
             // 서버에서 덱 로딩
             // ==========================================
-            WWWForm form = new WWWForm();
-            form.AddField("userId", userId);
-            using (UnityWebRequest request = UnityWebRequest.Post(serverURL+"/decks", form))
+            using (UnityWebRequest request = UnityWebRequest.Get($"{serverURL}/decks?userId={UnityWebRequest.EscapeURL(userId)}"))
             {
-                request.method = "GET";
-
                 var operation = request.SendWebRequest();
                 while (!operation.isDone) await Task.Yield();
 

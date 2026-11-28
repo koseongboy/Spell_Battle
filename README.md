@@ -37,8 +37,8 @@
 - **Asset Loading:** Addressables
 
 ### Backend & Network
-- **Main Server:** Node.js, Express, MongoDB
-- **Real-time Network:** Unity Netcode for GameObjects (Listen Server), Unity Relay
+- **Main Server:** Node.js, Express, MongoDB (환경변수는 `Assets/Server/.env.example` 참고)
+- **Real-time Network:** Unity Netcode for GameObjects (Listen Server), Unity Relay/Lobby
 
 ### AI & Audio Analysis
 - **Framework:** Python, FastAPI

@@ -1,4 +1,3 @@
-using DefaultNamespace.Utilities;
 using Models.PlayerModels;
 using TMPro;
 using UnityEngine;

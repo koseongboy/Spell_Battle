@@ -146,7 +146,7 @@ namespace Managers.LocalDataManagers
                 // 2. JSON 텍스트를 파싱하여 다시 객체(UserSaveData)로 메모리에 올립니다.
                 currentData = JsonUtility.FromJson<UserSaveData>(jsonText);
                 
-                Debug.Log($"[LocalDataManager] 기존 저장 데이터를 성공적으로 불러왔습니다. 플레이어 토큰 {currentData.userToken}");
+                Debug.Log("[LocalDataManager] 기존 저장 데이터를 성공적으로 불러왔습니다.");
             }
             else
             {
