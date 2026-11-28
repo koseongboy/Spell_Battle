@@ -39,7 +39,7 @@ namespace DefaultNamespace
                 {
                 }
             };
-            UILoader.Instance.ShowUI<ConfirmPopupData>("Confirm_Popup", data);
+            UILoader.Instance.ShowUI<ConfirmPopupData>(UIKeys.Confirm_Popup, data);
         }
 
         private void OnEnable() {
@@ -68,7 +68,7 @@ namespace DefaultNamespace
         
             canvasGroup.DOFade(0f, animDuration).SetEase(Ease.InQuint).OnComplete(() =>
             {
-                UILoader.Instance.HideUI("Option_Ingame_Popup");
+                UILoader.Instance.HideUI(UIKeys.Option_Ingame_Popup);
             });
         }
 

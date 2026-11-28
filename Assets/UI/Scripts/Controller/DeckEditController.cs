@@ -32,8 +32,8 @@ namespace DefaultNamespace {
         private int currentPage = 0;
         private const int CARDS_PER_PAGE = 8; // 중앙 윈도우 최대 표시 개수
 
-        private const int MAX_DECK_SIZE = 45;
-        private const int MAX_SAME_CARD = 3;
+        private const int MAX_DECK_SIZE = Models.CardModels.DeckRules.MaxDeckSize;
+        private const int MAX_SAME_CARD = Models.CardModels.DeckRules.MaxSameCard;
         
         // 현재 팝업에 띄워진 카드가 무엇인지 기억할 변수 추가
         private PlayableCard currentlyViewedCard = null;
@@ -330,7 +330,7 @@ namespace DefaultNamespace {
             };
 
             // UILoader를 통해 팝업 프리팹을 띄우고 데이터 전달
-            UILoader.Instance.ShowUI("CardDetail_Popup", payload);
+            UILoader.Instance.ShowUI(UIKeys.CardDetail_Popup, payload);
         }
         
         // ==========================================
@@ -457,7 +457,7 @@ namespace DefaultNamespace {
                 onCancel = () => { }
             };
 
-            UILoader.Instance.ShowUI<ConfirmPopupData>("Confirm_Popup", data);
+            UILoader.Instance.ShowUI<ConfirmPopupData>(UIKeys.Confirm_Popup, data);
         }
 
         private async void DeleteDeck() {

@@ -44,10 +44,10 @@ namespace DefaultNamespace
         
         public void ToggleOnOff_MainWindow() {
             if (!isMainWindowOpen) {
-                UILoader.Instance.ShowUI("Friend_MainWindow");
+                UILoader.Instance.ShowUI(UIKeys.Friend_MainWindow);
             }
             else {
-                UILoader.Instance.HideUI("Friend_MainWindow");
+                UILoader.Instance.HideUI(UIKeys.Friend_MainWindow);
             }
             isMainWindowOpen = !isMainWindowOpen;
         }
@@ -94,10 +94,10 @@ namespace DefaultNamespace
         
         public void ToggleOnOff_SearchWindow() {
             if (!isSearchWindowOpen) {
-                UILoader.Instance.ShowUI("Friend_SearchWindow");
+                UILoader.Instance.ShowUI(UIKeys.Friend_SearchWindow);
             }
             else {
-                UILoader.Instance.HideUI("Friend_SearchWindow");
+                UILoader.Instance.HideUI(UIKeys.Friend_SearchWindow);
             }
             isSearchWindowOpen = !isSearchWindowOpen;
         }
@@ -148,7 +148,7 @@ namespace DefaultNamespace
         // 닫기 함수
         public void CloseDetailWindow() 
         {
-            UILoader.Instance.HideUI("Friend_DetailWindow");
+            UILoader.Instance.HideUI(UIKeys.Friend_DetailWindow);
         }
 
         // 🌟 메인 친구 리스트에서 특정 친구의 Piece를 클릭했을 때 실행됨
@@ -163,7 +163,7 @@ namespace DefaultNamespace
             // 2. 만약 데이터를 찾았다면, UILoader의 <T> 제네릭 기능을 이용해 창을 띄우면서 데이터를 쏴줍니다.
             if (targetFriendData.userId != 0) // struct 초기화 검증 (또는 별도 예외처리)
             {
-                UILoader.Instance.ShowUI<FriendDataForUI>("Friend_DetailWindow", targetFriendData);
+                UILoader.Instance.ShowUI<FriendDataForUI>(UIKeys.Friend_DetailWindow, targetFriendData);
             }
             else
             {
@@ -209,7 +209,7 @@ namespace DefaultNamespace
                 UILoader.Instance.ShowUI<List<FriendDataForUI>>("Friend_RequestWindow", pendingRequests);
             }
             else {
-                UILoader.Instance.HideUI("Friend_RequestWindow");
+                UILoader.Instance.HideUI(UIKeys.Friend_RequestWindow);
             }
             isRequestWindowOpen = !isRequestWindowOpen;
         }

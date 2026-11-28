@@ -14,15 +14,19 @@ using Managers.VoiceManagers;
 using Cards.CardUIDatas;
 using Models.Networks;
 using System;
+using SpellBattle.Core;
+using SpellBattle.Core.Audio;
+using SpellBattle.Core.Rules;
+using Models.EffectCommands;
 
 namespace Controllers.SpellControllers 
 {
-    public class SpellController : NetworkBehaviour 
+    public class SpellController : NetworkBehaviour, IBattleEffectPresenter
     {
         public static SpellController Instance { get; private set; }
         
         [Header("시도 횟수")]
-        public int maxAttempts = 20;
+        public int maxAttempts = BattleConstants.EvaluationPollAttempts;
         [Header("배틀 씬 진짜 메인 카메라")]
         public Camera BattleMainCamera;
 
@@ -36,7 +40,6 @@ namespace Controllers.SpellControllers
         // ==========================================
         private List<PlayableCard> currentSelectedCards;
         private List<int> currentSelectedCardIds;
-        private int currentTotalCost;
         private SpellPayload currentPayload;
         
         private string currentAudioUrl;
@@ -46,7 +49,7 @@ namespace Controllers.SpellControllers
         [Header("녹음 데이터 보관")]
         public AudioClip LastRecordedClip { get; private set; } // 방금 녹음한 원본/크롭된 오디오 클립
         public AudioSource audioSource; // 재생을 담당할 컴포넌트
-        private float currentAudioLength = 3.5f;
+        private float currentAudioLength = BattleConstants.DefaultSpellPopupSeconds;
 
         [Header("자동 캐싱 설정")]
         private Coroutine cacheCoroutine;
@@ -59,6 +62,7 @@ namespace Controllers.SpellControllers
 
             PlayerModel.OnPlayerSpawned += HandlePlayerSpawned;
             PlayerModel.OnPlayerDespawned += HandlePlayerDespawned;
+            PlayerModel.OnPhaseVisualEffect += HandlePhaseVisualEffect;
             if (audioSource == null) 
             {
                 audioSource = gameObject.AddComponent<AudioSource>();
@@ -75,7 +79,17 @@ namespace Controllers.SpellControllers
         {
             PlayerModel.OnPlayerSpawned -= HandlePlayerSpawned;
             PlayerModel.OnPlayerDespawned -= HandlePlayerDespawned;
+            PlayerModel.OnPhaseVisualEffect -= HandlePhaseVisualEffect;
             if (cacheCoroutine != null) StopCoroutine(cacheCoroutine);
+            base.OnDestroy();
+        }
+
+        // 턴 종료 발화 피해 등 PlayerModel이 요청한 페이즈 연출 (서버에서만 발생)
+        private void HandlePhaseVisualEffect(PlayerModel target, VFXType vfxType, StatusType statusType)
+        {
+            if (!IsServer) return;
+            IEnumerator routine = PlayEffect(vfxType, statusType, target);
+            if (routine != null) StartCoroutine(routine);
         }
 
         private void HandlePlayerSpawned(PlayerModel spawnedPlayer) {
@@ -121,11 +135,9 @@ namespace Controllers.SpellControllers
 
             currentSelectedCards = selectedCards;
             currentSelectedCardIds = new List<int>();
-            currentTotalCost = 0;
 
             foreach (var card in selectedCards) 
             {
-                currentTotalCost += card.uiData.cost;
                 currentSelectedCardIds.Add(card.Id);
             }
 
@@ -147,23 +159,12 @@ namespace Controllers.SpellControllers
 
         public void ForceReconnectPlayers()
         {
-            Debug.LogWarning("[SpellController] 🚨 플레이어 연결 끊김 감지! 씬에서 강제 탐색 및 재연결을 시도합니다.");
+            Debug.LogWarning("[SpellController] 🚨 플레이어 연결 끊김 감지! 스폰된 플레이어 목록에서 재연결을 시도합니다.");
             
-            // 씬에 존재하는 모든 PlayerModel을 싹 다 긁어옵니다.
-            PlayerModel[] allPlayers = FindObjectsByType<PlayerModel>(FindObjectsSortMode.None);
-
-            foreach (var player in allPlayers)
+            foreach (var player in PlayerModel.SpawnedPlayers)
             {
-                if (player.IsOwner) 
-                {
-                    MyPlayer = player;
-                    Debug.Log($"[SpellController] 🔗 MyPlayer 강제 연결 복구 완료: {player.gameObject.name}");
-                }
-                else 
-                {
-                    EnemyPlayer = player;
-                    Debug.Log($"[SpellController] 🔗 EnemyPlayer 강제 연결 복구 완료: {player.gameObject.name}");
-                }
+                if (player.IsOwner) MyPlayer = player;
+                else EnemyPlayer = player;
             }
         }
 
@@ -220,7 +221,15 @@ namespace Controllers.SpellControllers
                 selectedWordNames
             );
             
-            if (uploadResult != null)
+            TaskStatusResponse evalResult;
+            if (uploadResult == null || string.IsNullOrEmpty(uploadResult.taskId))
+            {
+                Debug.LogError("[SpellController] 서버 업로드 실패.");
+                currentAudioUrl = string.Empty;
+                currentTaskId = string.Empty;
+                evalResult = TaskStatusResponse.Failed("업로드 실패");
+            }
+            else
             {
                 currentAudioUrl = uploadResult.audioUrl;
                 currentTaskId = uploadResult.taskId;
@@ -228,60 +237,30 @@ namespace Controllers.SpellControllers
                 Debug.Log($"[SpellController] 서버 업로드 성공. TaskID: {currentTaskId}, 음성 url {currentAudioUrl}");
                 ShareAudioUrlServerRpc(currentAudioUrl);
 
-                TaskStatusResponse evalResult = null;
-                
-                int attempt = 0;
+                evalResult = await WebServerModel.Instance.PollEvaluationResultAsync(currentTaskId, maxAttempts);
+            }
 
-                while (evalResult == null && attempt < maxAttempts)
-                {
-                    await Task.Delay(1000); 
-                    evalResult = await WebServerModel.Instance.GetEvaluationResultAsync(currentTaskId);
-                    attempt++;
-                }
-                
-                // 5. 평가가 완료되면 PhaseManager 호출
-                PhaseManager.Instance.DoneEval(evalResult);
-            }
-            else
+            // 채점에 실패해도 게임이 멈추지 않도록 결과 화면은 띄우되, 만점이 아닌 0점으로 처리합니다.
+            // (결과 화면에서 다시 녹음하거나 그대로 시전할 수 있음)
+            if (!evalResult.IsCompleted)
             {
-                Debug.LogError("[SpellController] 서버 업로드 실패.");
+                Debug.LogWarning($"[SpellController] 채점 실패: {evalResult.message}");
+                CommonUIController.Instance.ShowRedAlert("영창 채점에 실패했습니다. 다시 녹음하거나 0점으로 시전할 수 있습니다.");
             }
+
+            // 5. 평가가 완료되면 PhaseManager 호출
+            PhaseManager.Instance.DoneEval(evalResult);
         }
         private AudioClip CreateClipFromWavBytes(byte[] wavData)
         {
-            try
+            if (!WavUtility.TryDecodePcm16(wavData, out float[] samples, out int channels, out int frequency) || samples.Length == 0)
             {
-                if (wavData == null || wavData.Length <= 44) return null;
-
-                // WAV 헤더 정보 추출 (22: 채널 수, 24: 주파수, 40: 데이터 크기)
-                int channels = wavData[22];
-                int frequency = BitConverter.ToInt32(wavData, 24);
-                int dataSize = BitConverter.ToInt32(wavData, 40);
-                int samples = dataSize / (channels * 2); // 16bit(2byte) 기준 샘플 수 계산
-
-                // 빈 오디오 클립 생성
-                AudioClip clip = AudioClip.Create("MyRecordedVoice", samples, channels, frequency, false);
-                float[] floatData = new float[samples * channels];
-
-                // 16비트 PCM 데이터를 float(-1.0f ~ 1.0f)로 변환
-                for (int i = 0; i < floatData.Length; i++)
-                {
-                    int byteIndex = 44 + i * 2; // 44바이트 헤더 스킵
-                    if (byteIndex + 1 < wavData.Length)
-                    {
-                        short s = BitConverter.ToInt16(wavData, byteIndex);
-                        floatData[i] = s / 32768f; // 정규화 (Normalization)
-                    }
-                }
-                
-                clip.SetData(floatData, 0);
-                return clip;
-            }
-            catch (Exception e)
-            {
-                Debug.LogError($"[SpellController] WAV 파싱 중 에러 발생: {e.Message}");
                 return null;
             }
+
+            AudioClip clip = AudioClip.Create("MyRecordedVoice", samples.Length / channels, channels, frequency, false);
+            clip.SetData(samples, 0);
+            return clip;
         }
 
 
@@ -290,7 +269,6 @@ namespace Controllers.SpellControllers
             currentSelectedCards?.Clear();
             currentSelectedCardIds?.Clear();
             
-            currentTotalCost = 0;
             currentPayload = null;
             currentAudioUrl = string.Empty;
             currentTaskId = string.Empty;
@@ -306,7 +284,7 @@ namespace Controllers.SpellControllers
                 Destroy(LastRecordedClip);
                 LastRecordedClip = null;
             }
-            currentAudioLength = 3.5f;
+            currentAudioLength = BattleConstants.DefaultSpellPopupSeconds;
 
             Debug.Log("[SpellController] 🧹 영창 및 마법 데이터 초기화 완료. 다음 턴 준비!");
         }
@@ -370,7 +348,7 @@ namespace Controllers.SpellControllers
         // ==========================================
         public void PlayVoice()
         {
-            UILoader.Instance.HideUI("Ingame_FullScreen");
+            UILoader.Instance.HideUI(UIKeys.Ingame_FullScreen);
             if (downloadedClip == null)
             {
                 Debug.LogWarning("[SpellController] 재생할 오디오 클립이 없습니다.");
@@ -431,27 +409,14 @@ namespace Controllers.SpellControllers
 
         private float GetActualSpeechLength(AudioClip clip)
         {
-            if (clip == null) return 2.0f;
+            if (clip == null) return BattleConstants.MinSpellPopupSeconds;
             
             float[] samples = new float[clip.samples * clip.channels];
-            clip.GetData(samples, 0); // 오디오의 전체 파형 데이터를 가져옵니다.
-            
-            float threshold = 0.02f;  // 무음(화이트 노이즈) 판정 임계값
-            int lastSpokenSample = 0;
-            
-            // 파형의 맨 뒤(끝)에서부터 역순으로 검사하여 유효한 소리가 있는 마지막 지점을 찾습니다.
-            for (int i = samples.Length - 1; i >= 0; i--)
-            {
-                if (Mathf.Abs(samples[i]) > threshold)
-                {
-                    lastSpokenSample = i;
-                    break;
-                }
-            }
-            
-            // 찾은 샘플 인덱스를 초(Seconds) 단위 시간으로 변환
-            float actualLength = (float)lastSpokenSample / (clip.frequency * clip.channels);
-            return actualLength;
+            clip.GetData(samples, 0);
+
+            // 뒤에서부터 유효한 소리가 있는 마지막 지점을 찾아 초 단위로 변환
+            int lastSpokenSample = Mathf.Max(0, AudioAnalysis.LastAudibleSampleIndex(samples, 0.02f));
+            return (float)lastSpokenSample / (clip.frequency * clip.channels);
         }
         #endregion
 
@@ -463,63 +428,124 @@ namespace Controllers.SpellControllers
         // 확정(최종 제출) 시 UI에서 호출할 임시 래퍼 함수
         public void SubmitConfirmedSpell()
         {
+            if (currentSelectedCardIds == null || currentSelectedCardIds.Count == 0)
+            {
+                Debug.LogWarning("[SpellController] 제출할 카드가 없습니다.");
+                return;
+            }
+
             if (LastRecordedClip != null) 
             {
                 float trueLength = GetActualSpeechLength(LastRecordedClip);
-                currentAudioLength = Mathf.Clamp(trueLength + 0.5f, 2.0f, 10.0f);
+                currentAudioLength = Mathf.Clamp(trueLength + 0.5f, BattleConstants.MinSpellPopupSeconds, BattleConstants.MaxSpellPopupSeconds);
                 Debug.Log($"[SpellController] 내 오디오 클립 길이 측정 완료: {currentAudioLength}초");
             }
-            SubmitSpellServerRpc(currentSelectedCardIds.ToArray(), currentTotalCost, currentTaskId, currentAudioLength);
+            // 코스트는 서버가 카드 데이터로 직접 계산하므로 보내지 않습니다.
+            SubmitSpellServerRpc(currentSelectedCardIds.ToArray(), currentTaskId ?? string.Empty, currentAudioLength);
         }
+
+        // [서버 전용] 한 번에 하나의 주문만 처리 (중복 제출 방지)
+        private bool isResolvingSpell;
 
         [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Everyone)]
-        private void SubmitSpellServerRpc(int[] cardIds, int declaredCost, string taskId, float audioLength, RpcParams rpcParams = default)
+        private void SubmitSpellServerRpc(int[] cardIds, string taskId, float audioLength, RpcParams rpcParams = default)
         {
             ulong senderId = rpcParams.Receive.SenderClientId;
-            
-            // 🛡️ 해킹 방지 및 비동기 검증 프로세스 가동
-            _ = ExecuteSpellVerificationAndBattleAsync(cardIds, declaredCost, taskId, senderId, audioLength);
+
+            if (!TryValidateSpell(senderId, cardIds, out PlayerModel caster, out int totalCost, out string rejectReason))
+            {
+                Debug.LogWarning($"[Server] 🛡️ 플레이어 {senderId}의 주문 거부: {rejectReason}");
+                NotifySpellRejectedClientRpc(rejectReason, RpcTarget.Single(senderId, RpcTargetUse.Temp));
+                return;
+            }
+
+            // 검증 통과: 마나 차감 후, 시전 중인 카드는 즉시 손패에서 빼서 효과 처리 중 버려지거나 재사용되지 않게 함
+            caster.TryUseMana(totalCost);
+            foreach (int id in cardIds) caster.Hand.RemoveCardFromServerHand(id);
+
+            isResolvingSpell = true;
+            float clampedLength = Mathf.Clamp(audioLength, BattleConstants.MinSpellPopupSeconds, BattleConstants.MaxSpellPopupSeconds);
+            _ = ExecuteSpellVerificationAndBattleAsync(cardIds, taskId, caster, senderId, clampedLength);
         }
 
-        private async Task ExecuteSpellVerificationAndBattleAsync(int[] cardIds, int declaredCost, string taskId, ulong senderId, float audioLength)
+        private bool TryValidateSpell(ulong senderId, int[] cardIds, out PlayerModel caster, out int totalCost, out string reason)
         {
-            PlayerModel caster = MatchManager.Instance.GetPlayerById(senderId);
-            ulong targetClientId = (senderId == TurnModel.Instance.HostId.Value) ? TurnModel.Instance.GuestId.Value : TurnModel.Instance.HostId.Value;
-            PlayerModel target = MatchManager.Instance.GetPlayerById(targetClientId);
-            
-            // [검증 A] 마나가 진짜 있는지 서버에서 최종 확인
-            if (caster == null || !caster.TryUseMana(declaredCost)) return;
+            caster = MatchManager.Instance.GetPlayerById(senderId);
+            totalCost = 0;
 
-            // 서버 전용 페이로드 미리 조립
-            SpellPayload serverPayload = new SpellPayload();
-            foreach (int id in cardIds) {
-                var card = CardDatabase.Instance.GetCardById(id);
-                if (card != null) serverPayload.EnqueuePendingCard(card);
+            bool allCardsExist = cardIds != null;
+            if (cardIds != null)
+            {
+                foreach (int id in cardIds)
+                {
+                    var card = CardDatabase.Instance.GetCardById(id);
+                    if (card == null) { allCardsExist = false; break; }
+                    totalCost += card.Cost;
+                }
             }
-            serverPayload.CompileSpell(caster, target);
 
-            // 🌟 [핵심] UI 팝업을 켜기 전, 서버가 직접 웹 서버에서 "해킹이 방지된 진짜 결과"를 가져옵니다.
-            TaskStatusResponse evalResult = await WebServerModel.Instance.GetEvaluationResultAsync(taskId);
-            
-            // 통신 실패를 대비한 방어 코드 (앞서 만든 WebServerModel 덕분에 안전합니다)
-            string verifiedSentence = evalResult != null ? evalResult.recognizedSentence : "알 수 없는 주문의 힘이 발동합니다!";
-            float verifiedScore = evalResult != null ? evalResult.score : 0f;
+            reason = SpellSubmissionRules.GetRejectReason(new SpellSubmission {
+                IsResolvingAnotherSpell = isResolvingSpell,
+                IsSendersTurn = TurnModel.Instance.CurrentTurnPlayerId.Value == senderId,
+                Phase = TurnModel.Instance.CurrentPhase.Value,
+                CasterFound = caster != null,
+                CardCount = cardIds?.Length ?? 0,
+                AllCardsInHand = caster != null && caster.Hand.ServerHandContainsAll(cardIds),
+                AllCardsExist = allCardsExist,
+                TotalCost = totalCost,
+                CasterMana = caster != null ? caster.CurrentMana.Value : 0,
+            });
+            return reason == null;
+        }
 
-            Debug.Log($"[Server] 🛡️ 검증 완료! 진짜 문장: {verifiedSentence}, 진짜 점수: {verifiedScore}");
+        [Rpc(SendTo.SpecifiedInParams)]
+        private void NotifySpellRejectedClientRpc(string reason, RpcParams rpcParams = default)
+        {
+            CommonUIController.Instance.ShowRedAlert(reason);
+        }
 
-            // 4. 진짜 데이터를 완벽히 쥐었으므로 배틀 페이즈로 전환 (PhaseManager가 기존 UI들을 청소함)
-            PhaseManager.Instance.ServerSetPhase(GamePhase.Battle);
+        private async Task ExecuteSpellVerificationAndBattleAsync(int[] cardIds, string taskId, PlayerModel caster, ulong senderId, float audioLength)
+        {
+            try
+            {
+                ulong targetClientId = (senderId == TurnModel.Instance.HostId.Value) ? TurnModel.Instance.GuestId.Value : TurnModel.Instance.HostId.Value;
+                PlayerModel target = MatchManager.Instance.GetPlayerById(targetClientId);
 
-            ShowIncantationPopupClientRpc(verifiedSentence, serverPayload.MainProperty, senderId, audioLength);
+                // 서버 전용 페이로드 미리 조립
+                SpellPayload serverPayload = new SpellPayload();
+                foreach (int id in cardIds) {
+                    serverPayload.EnqueuePendingCard(CardDatabase.Instance.GetCardById(id));
+                }
+                serverPayload.CompileSpell(caster, target);
 
-            // 6. 팝업 연출 시간 동안 기다렸다가 데미지를 주는 코루틴 작동
-            StartCoroutine(ExecuteBattleRoutine(serverPayload, caster, verifiedScore, audioLength));
+                // 🌟 [핵심] UI 팝업을 켜기 전, 서버가 직접 웹 서버에서 "해킹이 방지된 진짜 결과"를 가져옵니다.
+                TaskStatusResponse evalResult = await WebServerModel.Instance.PollEvaluationResultAsync(taskId, maxAttempts);
+                
+                // 채점 실패 시 만점이 아닌 최저 점수로 처리합니다.
+                string verifiedSentence = evalResult.IsCompleted ? evalResult.Sentence : "알 수 없는 주문의 힘이 발동합니다!";
+                float verifiedScore = evalResult.IsCompleted ? evalResult.score : 0f;
+
+                Debug.Log($"[Server] 🛡️ 검증 완료! 진짜 문장: {verifiedSentence}, 진짜 점수: {verifiedScore}");
+
+                // 4. 진짜 데이터를 완벽히 쥐었으므로 배틀 페이즈로 전환 (PhaseManager가 기존 UI들을 청소함)
+                PhaseManager.Instance.ServerSetPhase(GamePhase.Battle);
+
+                ShowIncantationPopupClientRpc(verifiedSentence, serverPayload.MainProperty, senderId, audioLength);
+
+                // 6. 팝업 연출 시간 동안 기다렸다가 데미지를 주는 코루틴 작동
+                StartCoroutine(ExecuteBattleRoutine(serverPayload, caster, verifiedScore, audioLength));
+            }
+            catch (Exception e)
+            {
+                Debug.LogError($"[Server] 주문 처리 중 예외 발생: {e}");
+                isResolvingSpell = false;
+            }
         }
 
         [Rpc(SendTo.Everyone)]
         private void ShowIncantationPopupClientRpc(string recognizedSentence, Property property, ulong casterId, float audioLength)
         {
-            UILoader.Instance.ShowUI("SpellActive_FullScreen", (recognizedSentence, property));
+            UILoader.Instance.ShowUI(UIKeys.SpellActive_FullScreen, (recognizedSentence, property));
             SoundManager.Instance.ToggleBGM();
             // 오디오 재생 처리
             if (NetworkManager.Singleton.LocalClientId == casterId)
@@ -538,7 +564,7 @@ namespace Controllers.SpellControllers
             yield return new WaitForSeconds(delayTime);
             Debug.Log("[Client] 음성 재생 완료. 팝업 연출 종료!");
             SoundManager.Instance.ToggleBGM();
-            UILoader.Instance.HideUI("SpellActive_FullScreen");
+            UILoader.Instance.HideUI(UIKeys.SpellActive_FullScreen);
         }
 
         private IEnumerator ExecuteBattleRoutine(SpellPayload payload, PlayerModel caster, float finalScore, float audioLength)
@@ -550,18 +576,21 @@ namespace Controllers.SpellControllers
             float scoreMultiplier = CalculateMultiplierFromScore(finalScore); 
             foreach (var command in payload.Commands) 
             {
-                yield return StartCoroutine(command.ExecuteRoutine(scoreMultiplier));
+                yield return StartCoroutine(command.ExecuteRoutine(scoreMultiplier, this));
             }
             
-            // 카드 핸드에서 제거 및 무덤 이동 후처리
+            // 무덤 이동 후처리 (손패 제거는 제출 검증 시점에 이미 수행됨)
             AfterExecutingAllCards(payload, caster);
 
-            yield return new WaitForSeconds(1.5f);
+            yield return new WaitForSeconds(BattleConstants.PostSpellDelaySeconds);
 
             // 양쪽 클라이언트 오디오 메모리 등 청소
             ClearSpellMemoryClientRpc();
-            //페이즈 증가 로직
-            PhaseManager.Instance.ServerAdvancePhase();
+            isResolvingSpell = false;
+
+            // 턴 즉시 종료 효과가 있었다면 End로, 아니면 정상 흐름(Select 또는 EndGame)으로 진행
+            if (payload.EndTurnRequested) PhaseManager.Instance.ServerSetPhase(GamePhase.End);
+            else PhaseManager.Instance.ServerAdvancePhase();
         }
 
         private float CalculateMultiplierFromScore(float score)
@@ -579,12 +608,22 @@ namespace Controllers.SpellControllers
             {
                 caster.LastProperty.Value = payload.MainProperty;
             }
+            caster.RecordSpellCast(payload.MainProperty);
 
             foreach (int cardId in payload.UsedCardIds) 
             {
-                caster.Hand.RemoveCardFromServerHand(cardId);
+                // 덱으로 되돌아간 카드(침잠 등)는 무덤에 넣지 않음
+                if (payload.TryConsumeReturnedToDeck(cardId)) continue;
                 caster.Graveyard.AddCardToGraveyard(cardId);
             }
+        }
+
+        // [IBattleEffectPresenter] 서버(호스트)에서 커맨드 실행 직전 호출: 게스트에게 RPC로 알리고 호스트 화면에서도 재생
+        public IEnumerator PlayEffect(VFXType vfxType, StatusType relatedStatus, PlayerModel target)
+        {
+            PlayVisualEffectClientRpc(vfxType, relatedStatus, target.NetworkObjectId);
+            if (Managers.VFX.BattleVFXManager.Instance == null) return null;
+            return Managers.VFX.BattleVFXManager.Instance.PlayVFXRoutine(vfxType, relatedStatus, target);
         }
 
         [Rpc(SendTo.NotServer)]

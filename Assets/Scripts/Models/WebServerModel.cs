@@ -31,10 +31,21 @@ namespace Models.Networks
     [Serializable]
     public class TaskStatusResponse
     {
+        public const string StatusCompleted = "completed";
+        public const string StatusFailed = "failed";
+
         public string status;
         public string message;
         public int score;
-        public string recognizedSentence; 
+        public string recognizedSentence;
+        // 구버전 서버는 대문자 키(RecognizedSentence)로 응답하므로 호환용으로 함께 받습니다. (JsonUtility는 대소문자 구분)
+        public string RecognizedSentence;
+
+        public bool IsCompleted => status == StatusCompleted;
+        public bool IsFailed => status == StatusFailed;
+        public string Sentence => !string.IsNullOrEmpty(recognizedSentence) ? recognizedSentence : (RecognizedSentence ?? string.Empty);
+
+        public static TaskStatusResponse Failed(string reason) => new TaskStatusResponse { status = StatusFailed, message = reason };
     }
 
     [System.Serializable]
@@ -49,8 +60,9 @@ namespace Models.Networks
         private static WebServerModel instance;
         public static WebServerModel Instance => instance ??= new WebServerModel();
 
-        [Header("서버 설정")]
-        public readonly string baseUrl = "http://3.107.201.71:3000";
+        public string baseUrl => ServerConfig.BaseUrl;
+
+        private static string AuthHeader => "Bearer " + Managers.LocalDataManagers.LocalDataManager.Instance?.userToken;
 
         private WebServerModel() 
         {
@@ -79,6 +91,7 @@ namespace Models.Networks
 
                 using (UnityWebRequest www = UnityWebRequest.Post($"{baseUrl}/upload-voice-async", form))
                 {
+                    www.SetRequestHeader("Authorization", AuthHeader);
                     var operation = www.SendWebRequest();
                     while (!operation.isDone) await Task.Yield();
                     
@@ -86,111 +99,76 @@ namespace Models.Networks
                     {
                         return JsonUtility.FromJson<UploadVoiceResponse>(www.downloadHandler.text);
                     }
-                    else
-                    {
-                        // 🌟 Error 대신 Warning으로 변경하고 가짜 응답을 넘겨 멈추지 않게 함
-                        Debug.LogWarning($"[WebServerModel] 음성 업로드 통신 실패 (무시됨): {www.error}");
-                        return new UploadVoiceResponse { taskId = "dummy_task", audioUrl = "" };
-                    }
+
+                    Debug.LogWarning($"[WebServerModel] 음성 업로드 통신 실패: {www.error}");
+                    return null;
                 }
             }
             catch (Exception e)
             {
-                Debug.LogWarning($"[WebServerModel] 업로드 중 예외 발생 (무시됨): {e.Message}");
-                return new UploadVoiceResponse { taskId = "dummy_task", audioUrl = "" };
+                Debug.LogWarning($"[WebServerModel] 업로드 중 예외 발생: {e.Message}");
+                return null;
             }
         }
 
         // ==========================================
-        // ⏳ 2. 비동기 채점 결과 확인 (Polling)
+        // ⏳ 2. 채점 결과 조회
+        // 반환값: null = 아직 채점 중 / IsCompleted = 완료 / IsFailed = 채점 실패 또는 통신 실패
+        // (통신 실패를 만점으로 위장하지 않습니다)
         // ==========================================
-        public async Task<TaskStatusResponse> WaitForScoreAsync(string taskId)
-        {
-            // 통신 실패나 더미 태스크일 경우 무한 루프에 빠지는 것을 막기 위한 안전장치
-            if (taskId == "dummy_task")
-            {
-                Debug.LogWarning("[WebServerModel] 더미 태스크입니다. 무조건 100점 패스 처리합니다.");
-                return new TaskStatusResponse { status = "completed", score = 100, recognizedSentence = "서버 통신 실패로 강제 통과됨" };
-            }
-
-            string requestUrl = $"{baseUrl}/tasks/{taskId}";
-            int retryCount = 0; // 무한 폴링 방지용 카운터
-
-            while (retryCount < 15) // 최대 10번까지만 물어보고 실패 처리 (10초)
-            {
-                try
-                {
-                    using (UnityWebRequest www = UnityWebRequest.Get(requestUrl))
-                    {
-                        var operation = www.SendWebRequest();
-                        while (!operation.isDone) await Task.Yield();
-
-                        if (www.result == UnityWebRequest.Result.Success)
-                        {
-                            TaskStatusResponse res = JsonUtility.FromJson<TaskStatusResponse>(www.downloadHandler.text);
-
-                            if (res.status == "completed")
-                            {
-                                Debug.Log($"[WebServerModel] 채점 완료! 점수: {res.score}");
-                                return res; 
-                            }
-                            await Task.Delay(1000); 
-                            retryCount++;
-                        }
-                        else
-                        {
-                            Debug.LogWarning($"[WebServerModel] 통신 에러 (무시하고 패스처리): {www.error}");
-                            break; // 에러 나면 폴링 중단하고 아래 더미 데이터 반환
-                        }
-                    }
-                }
-                catch (Exception e)
-                {
-                    Debug.LogWarning($"[WebServerModel] 폴링 중 예외 발생 (무시하고 패스처리): {e.Message}");
-                    break;
-                }
-            }
-
-            // 실패했거나 너무 오래 걸렸을 경우 게임 진행을 위해 무조건 통과!
-            Debug.LogWarning("[WebServerModel] 채점 응답 실패/지연으로 인해 강제로 100점 통과 처리합니다.");
-            return new TaskStatusResponse { status = "completed", score = 100, recognizedSentence = "서버 통신 실패로 강제 통과됨" };
-        }
-
         public async Task<TaskStatusResponse> GetEvaluationResultAsync(string taskId)
         {
-            if (taskId == "dummy_task")
+            if (string.IsNullOrEmpty(taskId))
             {
-                return new TaskStatusResponse { status = "completed", score = 100, recognizedSentence = "서버 통신 실패로 강제 통과됨" };
+                return TaskStatusResponse.Failed("taskId가 비어 있습니다.");
             }
 
             try
             {
-                using (UnityWebRequest www = UnityWebRequest.Get($"{baseUrl}/evaluation-result?taskId={taskId}"))
+                using (UnityWebRequest www = UnityWebRequest.Get($"{baseUrl}/evaluation-result?taskId={UnityWebRequest.EscapeURL(taskId)}"))
                 {
                     var operation = www.SendWebRequest();
                     while (!operation.isDone) await Task.Yield();
 
+                    string body = www.downloadHandler?.text;
+                    TaskStatusResponse responseData = null;
+                    if (!string.IsNullOrEmpty(body))
+                    {
+                        try { responseData = JsonUtility.FromJson<TaskStatusResponse>(body); }
+                        catch (Exception) { responseData = null; }
+                    }
+
                     if (www.result == UnityWebRequest.Result.Success)
                     {
-                        string jsonResult = www.downloadHandler.text;
-                        Debug.Log(jsonResult);
-                        var responseData = JsonUtility.FromJson<TaskStatusResponse>(jsonResult);
-                        
-                        if (responseData.status == "completed") return responseData; 
-                        else return null;
+                        if (responseData == null) return TaskStatusResponse.Failed("응답 파싱 실패");
+                        if (responseData.IsCompleted || responseData.IsFailed) return responseData;
+                        return null; // processing
                     }
-                    else
-                    {
-                        Debug.LogWarning($"[WebServerModel] 평가 결과 조회 실패 (무시됨): {www.error}");
-                        return new TaskStatusResponse { status = "completed", score = 100, recognizedSentence = "조회 실패로 강제 통과됨" };
-                    }
+
+                    // 서버가 채점 실패를 HTTP 500 + status=failed 로 알려주는 경우
+                    if (responseData != null && responseData.IsFailed) return responseData;
+
+                    Debug.LogWarning($"[WebServerModel] 평가 결과 조회 실패: {www.error}");
+                    return TaskStatusResponse.Failed(www.error);
                 }
             }
             catch (Exception e)
             {
-                Debug.LogWarning($"[WebServerModel] 평가 결과 조회 중 예외 (무시됨): {e.Message}");
-                return new TaskStatusResponse { status = "completed", score = 100, recognizedSentence = "예외 발생으로 강제 통과됨" };
+                Debug.LogWarning($"[WebServerModel] 평가 결과 조회 중 예외: {e.Message}");
+                return TaskStatusResponse.Failed(e.Message);
             }
+        }
+
+        // 결과가 완료/실패로 확정될 때까지 폴링합니다. 시간 초과 시 Failed를 반환합니다.
+        public async Task<TaskStatusResponse> PollEvaluationResultAsync(string taskId, int maxAttempts, int intervalMs = 1000)
+        {
+            for (int attempt = 0; attempt < maxAttempts; attempt++)
+            {
+                TaskStatusResponse result = await GetEvaluationResultAsync(taskId);
+                if (result != null) return result;
+                await Task.Delay(intervalMs);
+            }
+            return TaskStatusResponse.Failed("채점 시간 초과");
         }
 
         // ==========================================
@@ -208,6 +186,7 @@ namespace Models.Networks
                     www.uploadHandler = new UploadHandlerRaw(bodyRaw);
                     www.downloadHandler = new DownloadHandlerBuffer();
                     www.SetRequestHeader("Content-Type", "application/json");
+                    www.SetRequestHeader("Authorization", AuthHeader);
 
                     var operation = www.SendWebRequest();
                     while (!operation.isDone) await Task.Yield();
@@ -217,17 +196,15 @@ namespace Models.Networks
                         Debug.Log("디폴트 피치 입력 성공~");
                         return true;
                     }
-                    else
-                    {
-                        Debug.LogWarning($"[WebServerModel] 디폴트 피치 저장 실패 (무시됨): {www.error}");
-                        return true; // 실패해도 성공한 척 다음으로 넘어감
-                    }
+
+                    Debug.LogWarning($"[WebServerModel] 디폴트 피치 저장 실패: {www.error}");
+                    return false;
                 }
             }
             catch (Exception e)
             {
-                Debug.LogWarning($"[WebServerModel] 피치 저장 예외 (무시됨): {e.Message}");
-                return true; 
+                Debug.LogWarning($"[WebServerModel] 피치 저장 예외: {e.Message}");
+                return false;
             }
         }
 

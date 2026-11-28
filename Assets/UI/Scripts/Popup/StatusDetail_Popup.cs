@@ -72,7 +72,7 @@ namespace DefaultNamespace
         }
 
         public void CloseUI() {
-            UILoader.Instance.HideUI("StatusDetail_Popup");
+            UILoader.Instance.HideUI(UIKeys.StatusDetail_Popup);
         }
     }
 }

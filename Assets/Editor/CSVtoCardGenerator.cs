@@ -5,6 +5,7 @@ using System.IO;
 using Cards.EffectInfos;
 using Cards.PlayableCards;
 using Models.PlayerModels;
+using Models.EffectCommands;
 using UnityEditor;
 using UnityEngine;
 
@@ -17,7 +18,7 @@ namespace DefaultNamespace.Editor {
         }
 
         private TextAsset csvFile;
-        private string savePath = "Assets/Resources/Cards/PlayableCard"; // 에셋이 저장될 폴더 경로
+        private string savePath = "Assets/ScriptableObject/PlayableCard"; // 에셋이 저장될 폴더 경로 (기존 카드 에셋 위치)
 
         private void OnGUI() {
             GUILayout.Label("CSV 파일로 카드 SO 자동 생성", EditorStyles.boldLabel);
@@ -50,6 +51,25 @@ namespace DefaultNamespace.Editor {
             int ParseInt(string s) => int.TryParse(s, out int result) ? result : 0;
             bool ParseBool(string s) => bool.TryParse(s, out bool result) && result;
 
+            int currentCardId = 0;
+            // 빈칸/None이 아닌데 enum으로 해석되지 않는 값은 경고 (오타나 미구현 상태이상 탐지용)
+            T ParseEnum<T>(string raw, string column) where T : struct
+            {
+                string value = raw?.Trim();
+                if (string.IsNullOrEmpty(value) || value == "None") return default;
+                if (Enum.TryParse(value, out T parsed)) return parsed;
+                Debug.LogWarning($"[CSV Parser] ID {currentCardId}: {column} 값 '{value}'은(는) {typeof(T).Name}에 없습니다. None으로 처리됩니다.");
+                return default;
+            }
+
+            void WarnIfUnsupported(EffectInfo effect)
+            {
+                if (!EffectCommandFactory.IsSupported(effect.effectType))
+                    Debug.LogWarning($"[CSV Parser] ID {currentCardId}: {effect.effectType} 효과는 아직 게임 로직에 구현되지 않았습니다.");
+                if (!SpellBattle.Core.Rules.ConditionEvaluator.IsSupported(effect.condition))
+                    Debug.LogWarning($"[CSV Parser] ID {currentCardId}: {effect.condition} 조건은 아직 게임 로직에 구현되지 않았습니다.");
+            }
+
             for (int i = 1; i < lines.Length; i++)
             {
                 // 쉼표(,) 기준으로 데이터 분리
@@ -68,10 +88,10 @@ namespace DefaultNamespace.Editor {
                 
                 // 2. 기본 정보 파싱 (0열 ~ 4열)
                 newCard.uiData.id = ParseInt(row[0]);
+                currentCardId = newCard.uiData.id;
                 newCard.uiData.wordName = row[1];
                 newCard.uiData.cost = ParseInt(row[2]);
-                Enum.TryParse(row[3], out Cards.CardUIDatas.Property prop);
-                newCard.uiData.property = prop;
+                newCard.uiData.property = ParseEnum<Cards.CardUIDatas.Property>(row[3], "Property");
                 newCard.uiData.desc = row[4];
 
                 // Effects 리스트 초기화
@@ -79,27 +99,29 @@ namespace DefaultNamespace.Editor {
 
                 // 3. 첫 번째 효과 파싱 (5열 ~ 15열)
                 EffectInfo effect1 = new EffectInfo();
-                
-                Enum.TryParse(row[5], out EffectType eType1);
-                Enum.TryParse(row[6], out TargetType tType1);
-                Enum.TryParse(row[9], out StatusType sType1);
-                Enum.TryParse(row[10], out ConditionType cType1);
-                Enum.TryParse(row[11], out Cards.CardUIDatas.Property cProp1);
 
-                effect1.effectType = eType1;
-                effect1.targetType = tType1;
+                effect1.effectType = ParseEnum<EffectType>(row[5], "EffectType1");
+                effect1.targetType = ParseEnum<TargetType>(row[6], "TargetType1");
                 effect1.value1 = ParseInt(row[7]);
                 effect1.value2 = ParseInt(row[8]);
-                effect1.statusType = sType1;
+                effect1.statusType = ParseEnum<StatusType>(row[9], "StatusType1");
 
                 // 조건 설정 맵핑
-                effect1.condition = cType1;
-                effect1.conditionProperty = cProp1;
+                effect1.condition = ParseEnum<ConditionType>(row[10], "Condition1");
+                effect1.conditionProperty = ParseEnum<Cards.CardUIDatas.Property>(row[11], "CondProp1");
                 effect1.useConditionalValues = ParseBool(row[12]);
                 effect1.conditionalValue1 = ParseInt(row[13]);
                 effect1.conditionalValue2 = ParseInt(row[14]);
                 effect1.specificCardId = row[15];
 
+                // (선택) 조건 상태이상 / 조건 기준값 (22열, 23열)
+                if (row.Length >= 24)
+                {
+                    effect1.conditionStatus = ParseEnum<StatusType>(row[22], "CondStatus1");
+                    effect1.conditionThreshold = ParseInt(row[23]);
+                }
+
+                WarnIfUnsupported(effect1);
                 newCard.uiData.Effects.Add(effect1);
 
                 // 4. 두 번째 효과 파싱 (16열 ~ 20열) - 대격변, 허공처럼 효과가 2개인 경우
@@ -107,17 +129,14 @@ namespace DefaultNamespace.Editor {
                 if (row.Length >= 21 && !string.IsNullOrWhiteSpace(row[16]) && row[16].Trim() != "None")
                 {
                     EffectInfo effect2 = new EffectInfo();
-                    
-                    Enum.TryParse(row[16], out EffectType eType2);
-                    Enum.TryParse(row[17], out TargetType tType2);
-                    Enum.TryParse(row[20], out StatusType sType2);
 
-                    effect2.effectType = eType2;
-                    effect2.targetType = tType2;
+                    effect2.effectType = ParseEnum<EffectType>(row[16], "EffectType2");
+                    effect2.targetType = ParseEnum<TargetType>(row[17], "TargetType2");
                     effect2.value1 = ParseInt(row[18]);
                     effect2.value2 = ParseInt(row[19]);
-                    effect2.statusType = sType2;
+                    effect2.statusType = ParseEnum<StatusType>(row[20], "StatusType2");
 
+                    WarnIfUnsupported(effect2);
                     newCard.uiData.Effects.Add(effect2);
                 }
                 
@@ -160,6 +179,33 @@ namespace DefaultNamespace.Editor {
             
                 if (existingCard != null)
                 {
+                    // CSV에 없는 값(아이콘, 에셋 이름, 효과의 부가 필드)은 기존 에셋 값을 유지
+                    newCard.name = existingCard.name;
+                    if (existingCard.uiData != null)
+                    {
+                        newCard.uiData.icon = existingCard.uiData.icon;
+                        var oldEffects = existingCard.uiData.Effects;
+                        for (int e = 0; oldEffects != null && e < oldEffects.Count && e < newCard.uiData.Effects.Count; e++)
+                        {
+                            var fresh = newCard.uiData.Effects[e];
+                            var old = oldEffects[e];
+                            fresh.targetProperty = old.targetProperty;
+                            fresh.isAbsoluteValue = old.isAbsoluteValue;
+                            fresh.conditionalEffectType = old.conditionalEffectType;
+                            if (e > 0)
+                            {
+                                // 두 번째 효과는 CSV에 조건 열이 없으므로 기존 조건 설정 유지
+                                fresh.condition = old.condition;
+                                fresh.conditionProperty = old.conditionProperty;
+                                fresh.conditionStatus = old.conditionStatus;
+                                fresh.conditionThreshold = old.conditionThreshold;
+                                fresh.useConditionalValues = old.useConditionalValues;
+                                fresh.conditionalValue1 = old.conditionalValue1;
+                                fresh.conditionalValue2 = old.conditionalValue2;
+                            }
+                        }
+                    }
+
                     // 이미 에셋이 존재하면, 새로 만든 데이터(newCard)를 기존 에셋(existingCard)에 복사해서 덮어씌움
                     EditorUtility.CopySerialized(newCard, existingCard);
                     EditorUtility.SetDirty(existingCard); // 변경 사항이 있음을 유니티 엔진에 알림

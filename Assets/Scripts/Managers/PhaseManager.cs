@@ -8,6 +8,8 @@ using Unity.Netcode;
 using Models.TurnModel;
 using Models.PlayerModels;
 using Controllers.PlayerSetup;
+using SpellBattle.Core;
+using SpellBattle.Core.Rules;
 
 namespace DefaultNamespace {
     public class PhaseManager : NetworkBehaviour {
@@ -84,7 +86,7 @@ namespace DefaultNamespace {
         }
 
         public void RequestIncantationPhase(ulong clientId) {
-            RequestSpecificPhaseServerRpc(GamePhase.Incantation);
+            RequestStartIncantationServerRpc();
         }
         private void HandleClientDisconnect(ulong disconnectedClientId) {
             // 이미 게임이 정상적인 승패 판정으로 끝났다면 중복 처리 방지
@@ -110,47 +112,46 @@ namespace DefaultNamespace {
             Debug.Log("[Client] 서버 연결 끊김. 강제 승리 UI를 호출합니다.");
             
             // 기존에 떠 있던 불필요한 UI들을 모조리 가려줍니다.
-            UILoader.Instance.HideUI("Ingame_FullScreen");
-            UILoader.Instance.HideUI("MyTurn_Top");
-            UILoader.Instance.HideUI("EnemyTurn_Top");
-            UILoader.Instance.HideUI("Spell_FullScreen");
-            UILoader.Instance.HideUI("SpellResult_FullScreen");
-            UILoader.Instance.HideUI("Mulligan_FullScreen");
-            UILoader.Instance.HideUI("SpellActive_FullScreen");
-            
+            HideBattleScreens();
 
             // 🏆 묻지도 따지지도 않고 내가 이긴 것으로 UI 출력!
-            UILoader.Instance.ShowUI("GameEnd_Top", GameEndType.Win);
+            UILoader.Instance.ShowUI(UIKeys.GameEnd_Top, GameEndType.Win);
         }
         
 
         // ========================================================
         // 2. [클라이언트/서버 공통] 상태 변화 감지 후 액션 집행
+        //    서버 규칙 처리(OnServerPhaseEntered)와 화면 연출(PresentPhase)을 분리합니다.
         // ========================================================
         private void HandlePhaseChanged(GamePhase oldPhase, GamePhase newPhase) {
+            if (IsServer) OnServerPhaseEntered(newPhase);
 
-            ulong currentTurnPlayerId = TurnModel.Instance.CurrentTurnPlayerId.Value; //
-            
-            // 🌟 [서버 전용 권한] 페이즈가 바뀔 때마다 모든 플레이어에게 페이즈 효과를 링크해 줍니다.
-            if (IsServer) 
-            {
-                PlayerModel hostPlayer = MatchManager.Instance.GetPlayerById(TurnModel.Instance.HostId.Value); 
-                PlayerModel guestPlayer = MatchManager.Instance.GetPlayerById(TurnModel.Instance.GuestId.Value); 
-
-                if (hostPlayer != null)
-                {
-                    bool isHostTurn = currentTurnPlayerId == TurnModel.Instance.HostId.Value; 
-                    hostPlayer.HandlePhaseEffects(newPhase, isHostTurn);
-                }
-
-                if (guestPlayer != null)
-                {
-                    bool isGuestTurn = currentTurnPlayerId == TurnModel.Instance.GuestId.Value; 
-                    guestPlayer.HandlePhaseEffects(newPhase, isGuestTurn);
-                }
-            }
             bool isMyTurn = NetworkManager.Singleton.LocalClientId == TurnModel.Instance.CurrentTurnPlayerId.Value;
+            PresentPhase(newPhase, isMyTurn);
+        }
 
+        // [서버 전용] 페이즈 진입 시 게임 규칙 처리 (페이즈 효과, 드로우, 턴 교대)
+        private void OnServerPhaseEntered(GamePhase newPhase) {
+            ulong currentTurnPlayerId = TurnModel.Instance.CurrentTurnPlayerId.Value;
+
+            // 페이즈가 바뀔 때마다 모든 플레이어에게 페이즈 효과(발화 피해, 마나 회복 등)를 적용
+            foreach (ulong playerId in new[] { TurnModel.Instance.HostId.Value, TurnModel.Instance.GuestId.Value }) {
+                PlayerModel player = MatchManager.Instance.GetPlayerById(playerId);
+                if (player != null) player.HandlePhaseEffects(newPhase, currentTurnPlayerId == playerId);
+            }
+
+            switch (newPhase) {
+                case GamePhase.Draw:
+                    ExecuteDrawLogic(currentTurnPlayerId);
+                    break;
+                case GamePhase.End:
+                    ExecuteEndPhaseLogic();
+                    break;
+            }
+        }
+
+        // [클라이언트(호스트 포함)] 페이즈 진입 시 화면 연출
+        private void PresentPhase(GamePhase newPhase, bool isMyTurn) {
             switch (newPhase) {
                 case GamePhase.Mulligan: {
                     if (IntroCamera != null) IntroCamera.SetActive(false);
@@ -169,7 +170,7 @@ namespace DefaultNamespace {
                         PlayerSetup playerSetupManager = localPlayerObj.GetComponent<PlayerSetup>();
                         StartCoroutine(playerSetupManager.SetupCameraRoutine());
 
-                        UILoader.Instance.ShowUI("Mulligan_FullScreen", myHandler);
+                        UILoader.Instance.ShowUI(UIKeys.Mulligan_FullScreen, myHandler);
                     }
                     else {
                         Debug.LogError("[PhaseManager] 내 로컬 네트워크 오브젝트를 찾을 수 없습니다!");
@@ -179,72 +180,46 @@ namespace DefaultNamespace {
                 }
 
                 case GamePhase.Draw: {
-                    UILoader.Instance.HideUI("Mulligan_FullScreen");
-                    UILoader.Instance.ShowUI("Ingame_FullScreen");
+                    UILoader.Instance.HideUI(UIKeys.Mulligan_FullScreen);
+                    UILoader.Instance.ShowUI(UIKeys.Ingame_FullScreen);
                     
                     // 턴 UI들 다 해주고
-                    if (isMyTurn)
-                    {
-                        UILoader.Instance.HideUI("EnemyTurn_Top"); 
-                        UILoader.Instance.ShowUI("MyTurn_Top");
-                        if (UpperTurnUI.Instance != null) {
-                            UpperTurnUI.Instance.SetTurnState(true);
-                        }
+                    UILoader.Instance.HideUI(isMyTurn ? UIKeys.EnemyTurn_Top : UIKeys.MyTurn_Top);
+                    UILoader.Instance.ShowUI(isMyTurn ? UIKeys.MyTurn_Top : UIKeys.EnemyTurn_Top);
+                    if (UpperTurnUI.Instance != null) {
+                        UpperTurnUI.Instance.SetTurnState(isMyTurn);
                     }
-                    else
-                    {
-                        UILoader.Instance.HideUI("MyTurn_Top"); 
-                        UILoader.Instance.ShowUI("EnemyTurn_Top");
-                        if (UpperTurnUI.Instance != null) {
-                            UpperTurnUI.Instance.SetTurnState(false);
-                        }
-                    }
-                    
 
                     StartCoroutine(WaitAndInjectUIData());
-
-                    // 서버는 덱에서 카드를 뽑는 로직을 실행
-                    if (IsServer) ExecuteDrawLogic(TurnModel.Instance.CurrentTurnPlayerId.Value);
                     break;
                 }
 
                 case GamePhase.Select:
-                    UILoader.Instance.ShowUI("Ingame_FullScreen");
+                    UILoader.Instance.ShowUI(UIKeys.Ingame_FullScreen);
                     break;
 
-                case GamePhase.Incantation: {
-                    if (isMyTurn) {
-
-                    }
-                    else {
+                case GamePhase.Incantation:
+                    if (!isMyTurn) {
                         CommonUIController.Instance.ShowBlackAlert("상대방이 영창 중입니다...");
                         Debug.Log("[Client] 상대 턴! 상대방의 영창을 기다립니다.");
                     }
-
                     break;
-                }
-
 
                 case GamePhase.Battle:
-                    UILoader.Instance.HideUI("Spell_FullScreen");
-                    UILoader.Instance.HideUI("SpellResult_FullScreen");
-                    break;
-
-                case GamePhase.End:
-                    if(IsServer) ExecuteEndPhaseLogic();
+                    UILoader.Instance.HideUI(UIKeys.Spell_FullScreen);
+                    UILoader.Instance.HideUI(UIKeys.SpellResult_FullScreen);
                     break;
 
                 case GamePhase.EndGame:
-                    UILoader.Instance.HideUI("Ingame_FullScreen");
-                    UILoader.Instance.HideUI("MyTurn_Top");
-                    UILoader.Instance.HideUI("EnemyTurn_Top");
-                    UILoader.Instance.HideUI("Spell_FullScreen");
-                    UILoader.Instance.HideUI("SpellResult_FullScreen");
-                    UILoader.Instance.HideUI("Mulligan_FullScreen");
-
-                    
-                    UILoader.Instance.ShowUI("GameEnd_Top", DetermineMyGameResult());
+                    HideBattleScreens();
+                    UILoader.Instance.ShowUI(UIKeys.GameEnd_Top, DetermineMyGameResult());
                     break;
+            }
+        }
+
+        private static void HideBattleScreens() {
+            foreach (string key in UIKeys.BattleScreens) {
+                UILoader.Instance.HideUI(key);
             }
         }
 
@@ -259,7 +234,7 @@ namespace DefaultNamespace {
 
         // [클라이언트 UI 호출용] 턴 종료 버튼을 누르면 실행됨
         public void RequestEndTurn() {
-            RequestSpecificPhaseServerRpc(GamePhase.End);
+            RequestEndTurnServerRpc();
         }
 
         // [서버 전용] 마나 증가, 턴 권한 교체, 다음 턴 시작 처리
@@ -272,12 +247,11 @@ namespace DefaultNamespace {
                 return;
             }
 
-            // 1. 기존 TurnController에 있던 턴 종료 시 마나 최대치 1 증가 로직 유지
-            // (MatchManager의 O(1) 캐싱 딕셔너리 활용)
+            // 1. 턴을 마친 플레이어의 최대 마나 증가
             PlayerModel endingPlayer =
                 MatchManager.Instance.GetPlayerById(TurnModel.Instance.CurrentTurnPlayerId.Value);
             if (endingPlayer != null) {
-                endingPlayer.IncreaseMaxMana(3);
+                endingPlayer.IncreaseMaxMana(BattleConstants.MaxManaGrowthPerTurn);
             }
 
             // 2. 상대방으로 턴 플레이어 ID 교체
@@ -311,15 +285,13 @@ namespace DefaultNamespace {
         }
 
         private PlayerController FindEnemyController() {
-            PlayerController[] allPlayers = FindObjectsByType<PlayerController>(FindObjectsSortMode.None);
-
-            foreach (var player in allPlayers) {
+            foreach (var player in PlayerModel.SpawnedPlayers) {
                 if (!player.IsOwner) {
-                    return player;
+                    return player.GetComponent<PlayerController>();
                 }
             }
 
-            Debug.LogError("[PhaseManager] 씬에서 적 플레이어를 찾을 수 없습니다!");
+            Debug.LogError("[PhaseManager] 적 플레이어를 찾을 수 없습니다!");
             return null;
         }
 
@@ -330,6 +302,7 @@ namespace DefaultNamespace {
             if (TurnModel.Instance.CurrentPhase.Value != currentPhase) return;
 
             ulong senderId = rpcParams.Receive.SenderClientId;
+            if (senderId != TurnModel.Instance.HostId.Value && senderId != TurnModel.Instance.GuestId.Value) return;
             phaseReadyPlayers.Add(senderId);
 
             // 🌟 양쪽 모두 연출/로딩이 끝났다고 보고했다면?
@@ -347,15 +320,16 @@ namespace DefaultNamespace {
 
         public void StartSpell(List<PlayableCard> selectedCards) {
             var payload = SpellController.Instance.InitSpell(selectedCards);
-            RequestSpecificPhaseServerRpc(GamePhase.Incantation);
-            UILoader.Instance.HideUI("Ingame_FullScreen");
-            UILoader.Instance.ShowUI("Spell_FullScreen", payload);
+            if (payload == null) return;
+            RequestStartIncantationServerRpc();
+            UILoader.Instance.HideUI(UIKeys.Ingame_FullScreen);
+            UILoader.Instance.ShowUI(UIKeys.Spell_FullScreen, payload);
         }
 
         public void DoneEval(TaskStatusResponse evalResult) {
             CommonUIController.Instance.DoneLoading();
             
-            UILoader.Instance.ShowUI("SpellResult_FullScreen", evalResult);
+            UILoader.Instance.ShowUI(UIKeys.SpellResult_FullScreen, evalResult);
         }
 
         // ========================================================
@@ -364,26 +338,33 @@ namespace DefaultNamespace {
 
         #region 1. Client -> Server Requests (클라이언트의 페이즈 전환 요청)
 
-        // [클라이언트 -> 서버] "다음 페이즈로 넘겨주세요" 요청
+        // 클라이언트는 임의의 페이즈로 점프할 수 없고, 의도(영창 시작/턴 종료)만 요청할 수 있습니다.
+        // 서버는 요청자가 턴 플레이어인지, 현재 페이즈에서 허용된 전환인지 확인합니다.
+
+        // [클라이언트 -> 서버] "카드 선택을 마쳤으니 영창을 시작하겠습니다"
         [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Everyone)]
-        public void RequestAdvancePhaseServerRpc(RpcParams rpcParams = default) {
-            ulong senderId = rpcParams.Receive.SenderClientId;
-            if (TurnModel.Instance.CurrentTurnPlayerId.Value != senderId) {
-                Debug.LogWarning($"[Server] 턴 플레이어가 아닌 클라이언트({senderId})의 페이즈 진행 요청 거부.");
-                return;
-            }
-            ServerAdvancePhase();
+        public void RequestStartIncantationServerRpc(RpcParams rpcParams = default) {
+            TryClientPhaseTransition(rpcParams.Receive.SenderClientId, GamePhase.Incantation);
         }
 
-        // [클라이언트 -> 서버] "특정 페이즈로 가주세요" 요청
+        // [클라이언트 -> 서버] "턴을 종료하겠습니다"
         [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Everyone)]
-        public void RequestSpecificPhaseServerRpc(GamePhase targetPhase, RpcParams rpcParams = default) {
-            ulong senderId = rpcParams.Receive.SenderClientId;
-            
+        public void RequestEndTurnServerRpc(RpcParams rpcParams = default) {
+            TryClientPhaseTransition(rpcParams.Receive.SenderClientId, GamePhase.End);
+        }
+
+        private void TryClientPhaseTransition(ulong senderId, GamePhase targetPhase) {
             if (TurnModel.Instance.CurrentTurnPlayerId.Value != senderId) {
-                Debug.LogWarning($"[Server] 권한 없는 클라이언트({senderId})의 강제 전환 요청 거부.");
+                Debug.LogWarning($"[Server] 턴 플레이어가 아닌 클라이언트({senderId})의 {targetPhase} 전환 요청 거부.");
                 return;
             }
+
+            GamePhase current = TurnModel.Instance.CurrentPhase.Value;
+            if (!PhaseFlow.IsClientRequestAllowed(current, targetPhase)) {
+                Debug.LogWarning($"[Server] {current} 단계에서는 {targetPhase}(으)로 전환할 수 없습니다. (요청자: {senderId})");
+                return;
+            }
+
             ServerSetPhase(targetPhase);
         }
 
@@ -414,41 +395,14 @@ namespace DefaultNamespace {
             if (!IsServer) return;
 
             GamePhase currentPhase = TurnModel.Instance.CurrentPhase.Value;
-            GamePhase nextPhase;
+            GamePhase? nextPhase = PhaseFlow.GetNextPhase(currentPhase, CheckGameEndCondition());
 
-            // 🌟 게임의 페이즈 흐름 정의 
-            switch (currentPhase) {
-                case GamePhase.Mulligan:
-                    nextPhase = GamePhase.Draw;
-                    break;
-                case GamePhase.Draw:
-                    nextPhase = GamePhase.Select;
-                    break;
-                case GamePhase.Select:
-                    nextPhase = GamePhase.Incantation;
-                    break;
-                case GamePhase.Incantation:
-                    nextPhase = GamePhase.Battle;
-                    break;
-                case GamePhase.Battle:
-                    // 🌟 배틀 페이즈 직후: 타격 데미지로 누군가 죽었는지 체크!
-                    if (CheckGameEndCondition()) {
-                        nextPhase = GamePhase.EndGame;
-                    } else {
-                        nextPhase = GamePhase.Select; // (또는 기획에 따라 End)
-                    }
-                    break;
-
-                case GamePhase.End:
-                    ExecuteEndPhaseLogic(); // 아무도 안 죽었으면 정상적으로 다음 턴으로
-                    return; 
-                    
-                default:
-                    nextPhase = GamePhase.Select;
-                    break;
+            if (nextPhase == null) {
+                ExecuteEndPhaseLogic(); // End 단계: 턴 교대 처리
+                return;
             }
 
-            ServerSetPhase(nextPhase);
+            ServerSetPhase(nextPhase.Value);
         }
         private bool CheckGameEndCondition() {
 

@@ -98,47 +98,53 @@ namespace Controllers.LobbyController {
             if (lobbyView == null) return;
 
             CommonUIController.Instance.ShowLoading();
-
-            var lobbies = await matchmakingService.GetPublicLobbyListAsync();
-
-            CommonUIController.Instance.DoneLoading();
-            ui_EnterGame.UpdateUI_RoomList(lobbies);
+            try {
+                var lobbies = await matchmakingService.GetPublicLobbyListAsync();
+                ui_EnterGame.UpdateUI_RoomList(lobbies);
+            }
+            catch (Exception e) {
+                Debug.LogError($"[FindRoom] 방 목록 조회 실패: {e}");
+                CommonUIController.Instance.ShowRedAlert("방 목록을 불러오지 못했습니다.");
+            }
+            finally {
+                CommonUIController.Instance.DoneLoading();
+            }
         }
 
         // [추가] 로딩창 없이 뒤에서 조용히 방 리스트만 갱신하는 함수
         public async void RefreshRoomListSilent() {
             if (lobbyView == null || ui_EnterGame == null) return;
 
-            var lobbies = await matchmakingService.GetPublicLobbyListAsync();
-            ui_EnterGame.UpdateUI_RoomList(lobbies);
+            try {
+                var lobbies = await matchmakingService.GetPublicLobbyListAsync();
+                ui_EnterGame.UpdateUI_RoomList(lobbies);
+            }
+            catch (Exception e) {
+                Debug.LogWarning($"[RefreshRoomList] 방 목록 갱신 실패: {e.Message}");
+            }
         }
 
         // --- 액션 : 랜덤 방 진입 ---
         public async Task OnClick_RandomJoin() {
             CommonUIController.Instance.ShowLoading();
-
-            var (isHost, joinCode) = await matchmakingService.QuickMatchAsync();
-            // 3. 반환된 릴레이 접속 코드(joinCode)가 정상적으로 존재하는지 체크
-            if (!string.IsNullOrEmpty(joinCode)) {
-                Debug.Log($"[랜덤 매치 성공] Host 여부: {isHost} | JoinCode: {joinCode}");
-
-                // 4. 기존에 이미 구현되어 있는 대기실 진입 함수 호출
-                RoomUIController.Instance.EnterRoom();
-            }
-
-            if (joinCode != null) {
-                if (isHost) {
-                    Debug.Log("기존 방이 없어 새로운 방의 방장(Host)으로 매칭을 대기합니다.");
+            try {
+                var (isHost, joinCode) = await matchmakingService.QuickMatchAsync();
+                // 반환된 릴레이 접속 코드(joinCode)가 정상적으로 존재하는지 체크
+                if (!string.IsNullOrEmpty(joinCode)) {
+                    Debug.Log($"[랜덤 매치 성공] Host 여부: {isHost} | JoinCode: {joinCode}");
+                    RoomUIController.Instance.EnterRoom();
                 }
                 else {
-                    Debug.Log("기존에 존재하던 방에 게스트(Client)로 매칭되었습니다.");
+                    CommonUIController.Instance.ShowRedAlert("오류가 발생했습니다. 다시 시도해주세요.");
                 }
             }
-            else {
+            catch (Exception e) {
+                Debug.LogError($"[RandomJoin] 랜덤 매칭 실패: {e}");
                 CommonUIController.Instance.ShowRedAlert("오류가 발생했습니다. 다시 시도해주세요.");
             }
-
-            CommonUIController.Instance.DoneLoading();
+            finally {
+                CommonUIController.Instance.DoneLoading();
+            }
         }
 
         // --- 액션 1: 커스텀 방 생성 ---
@@ -214,13 +220,16 @@ namespace Controllers.LobbyController {
 
         // --- 액션 2: 코드로 비공개 방 참여 ---
         public async void OnClick_JoinByCode(string code) {
-            Debug.Log(code);
             CommonUIController.Instance.ShowLoading();
             try {
                 string title = await matchmakingService.JoinCustomLobbyByCodeAsync(code);
 
                 if (title != null) RoomUIController.Instance.EnterRoom();
                 else CommonUIController.Instance.ShowRedAlert("접속 실패. 코드를 다시 확인하세요.");
+            }
+            catch (Exception e) {
+                Debug.LogError($"[JoinByCode] 방 참여 실패: {e}");
+                CommonUIController.Instance.ShowRedAlert("접속 실패. 코드를 다시 확인하세요.");
             }
             finally {
                 CommonUIController.Instance.DoneLoading();
@@ -234,9 +243,17 @@ namespace Controllers.LobbyController {
                 return;
             }
 
+            string title = null;
             CommonUIController.Instance.ShowLoading();
-            string title = await matchmakingService.JoinCustomLobbyByIdAsync(lobbyId);
-            CommonUIController.Instance.DoneLoading();
+            try {
+                title = await matchmakingService.JoinCustomLobbyByIdAsync(lobbyId);
+            }
+            catch (Exception e) {
+                Debug.LogError($"[JoinFromList] 방 참여 실패: {e}");
+            }
+            finally {
+                CommonUIController.Instance.DoneLoading();
+            }
 
             if (title != null) {
                 RoomUIController.Instance.EnterRoom();

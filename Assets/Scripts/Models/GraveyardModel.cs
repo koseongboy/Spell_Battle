@@ -32,5 +32,26 @@ namespace Models.CardModels
             PublicGraveyard.Add(cardId);
             Debug.Log($"[Server] {cardId}번 카드가 무덤으로 이동. (현재 무덤: {PublicGraveyard.Count}장)");
         }
+
+        // ==========================================
+        // [서버 영역] 조건에 맞는 무작위 카드를 무덤에서 꺼냄 (심연 등)
+        // ==========================================
+        public bool TryTakeRandomCard(System.Func<int, bool> filter, out int cardId)
+        {
+            cardId = -1;
+            if (!IsServer) return false;
+
+            var candidates = new System.Collections.Generic.List<int>();
+            for (int i = 0; i < PublicGraveyard.Count; i++)
+            {
+                if (filter == null || filter(PublicGraveyard[i])) candidates.Add(i);
+            }
+            if (candidates.Count == 0) return false;
+
+            int index = candidates[Random.Range(0, candidates.Count)];
+            cardId = PublicGraveyard[index];
+            PublicGraveyard.RemoveAt(index);
+            return true;
+        }
     }
 }

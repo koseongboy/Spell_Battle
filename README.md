@@ -37,8 +37,8 @@
 - **Optimization:** Addressables, ObjectPool
 
 ### Backend & Network
-- **Main Server:** Node.js, Express, MongoDB
-- **Real-time Network:** Socket.io, Unity NetworkManager (P2P)
+- **Main Server:** Node.js, Express, MongoDB (환경변수는 `Assets/Server/.env.example` 참고)
+- **Real-time Network:** Unity Netcode for GameObjects + Unity Relay/Lobby (호스트 권한 서버)
 
 ### AI & Audio Analysis
 - **Framework:** Python, FastAPI

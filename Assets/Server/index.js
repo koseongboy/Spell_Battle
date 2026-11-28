@@ -3,8 +3,6 @@ dns.setServers(['8.8.8.8', '1.1.1.1']);
 require('dotenv').config();
 
 const express = require('express');
-const http = require('http');
-const { Server } = require('socket.io');
 const mongoose = require('mongoose');
 const bcrypt = require('bcrypt');
 const jwt = require('jsonwebtoken');
@@ -13,20 +11,32 @@ const axios = require('axios');
 const FormData = require('form-data');
 const fs = require('fs');
 const path = require('path');
-const { GoogleGenAI, Type } = require('@google/genai');
+const crypto = require('crypto');
+const { GoogleGenAI } = require('@google/genai');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
-const JWT_SECRET = process.env.JWT_SECRET || 'your_jwt_secret_key_here';
+const JWT_SECRET = process.env.JWT_SECRET;
+// 업로드된 음성 파일을 상대 클라이언트가 내려받을 공개 주소. 미설정 시 요청이 들어온 호스트 주소를 사용합니다.
+const PUBLIC_BASE_URL = (process.env.PUBLIC_BASE_URL || '').replace(/\/+$/, '');
+function publicBaseUrl(req) {
+    return PUBLIC_BASE_URL || `${req.protocol}://${req.get('host')}`;
+}
+const AI_SERVER_URL = process.env.AI_SERVER_URL || 'http://localhost:5000';
+
+const MAX_AUDIO_BYTES = 5 * 1024 * 1024;       // 업로드 음성 최대 5MB
+const TASK_TTL_MS = 10 * 60 * 1000;            // 채점 결과 보관 시간
+const AUDIO_FILE_TTL_MS = 3 * 60 * 1000;       // 상대가 음성을 내려받을 수 있도록 유지하는 시간
+
+if (!JWT_SECRET || JWT_SECRET === 'your_jwt_secret_key_here') {
+    console.error('❌ JWT_SECRET 환경변수가 설정되지 않았습니다. 서버를 시작할 수 없습니다.');
+    process.exit(1);
+}
 
 // 🤖 구글 제미나이 SDK 초기화
 const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
 
-// 🔌 Socket.io 서버 감싸기
-const server = http.createServer(app);
-const io = new Server(server, { cors: { origin: "*" } });
-
-app.use(express.json());
+app.use(express.json({ limit: '100kb' }));
 
 // 🔊 오디오 파일 다운로드 및 재생을 위한 정적 폴더 개방
 app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
@@ -41,11 +51,39 @@ const storage = multer.diskStorage({
         cb(null, uploadPath);
     },
     filename: (req, file, cb) => {
-        const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
-        cb(null, file.fieldname + '-' + uniqueSuffix + path.extname(file.originalname));
+        // 원본 파일명/확장자는 신뢰하지 않고 항상 추측 불가능한 이름 + .wav 로 저장
+        cb(null, `audio-${crypto.randomUUID()}.wav`);
     }
 });
-const upload = multer({ storage: storage });
+const upload = multer({
+    storage,
+    limits: { fileSize: MAX_AUDIO_BYTES, files: 1 },
+    fileFilter: (req, file, cb) => {
+        const isWav = ['audio/wav', 'audio/x-wav', 'audio/wave'].includes(file.mimetype)
+            || path.extname(file.originalname || '').toLowerCase() === '.wav';
+        cb(null, isWav);
+    }
+});
+
+function removeFileQuietly(filePath) {
+    if (filePath) fs.unlink(filePath, () => {});
+}
+
+// 🔐 Authorization: Bearer <token> 검증 미들웨어. 검증된 유저 ID는 req.auth.userId 로 전달됩니다.
+function requireAuth(req, res, next) {
+    const header = req.headers.authorization || '';
+    const [scheme, token] = header.split(' ');
+    if (scheme !== 'Bearer' || !token) {
+        return res.status(401).json({ error: "인증 토큰이 필요합니다." });
+    }
+    try {
+        const decoded = jwt.verify(token, JWT_SECRET);
+        req.auth = { userId: decoded.userId };
+        next();
+    } catch (err) {
+        return res.status(401).json({ error: "토큰이 만료되었거나 유효하지 않습니다." });
+    }
+}
 
 // 🍃 MongoDB 연결
 mongoose.connect(process.env.MONGODB_URI)
@@ -191,17 +229,18 @@ app.get('/default-pitch', async (req, res) => {
     }
 });
 
-// [PUT] 기본 피치 설정/수정
-app.put('/default-pitch', async (req, res) => {
+// [PUT] 기본 피치 설정/수정 (본인만 수정 가능)
+app.put('/default-pitch', requireAuth, async (req, res) => {
     try {
-        const { userId, defaultPitch } = req.body;
-        if (!userId || defaultPitch === undefined) {
-            return res.status(400).json({ error: "userId와 defaultPitch 값이 필요합니다." });
+        const userId = req.auth.userId;
+        const defaultPitch = Number(req.body.defaultPitch);
+        if (!Number.isFinite(defaultPitch) || defaultPitch <= 0) {
+            return res.status(400).json({ error: "유효한 defaultPitch 값이 필요합니다." });
         }
 
         const user = await User.findOneAndUpdate(
             { userId },
-            { defaultPitch: Number(defaultPitch) },
+            { defaultPitch },
             { new: true }
         );
 
@@ -225,15 +264,19 @@ app.put('/default-pitch', async (req, res) => {
 // 🎴 2. 공유 덱 관련 API
 // ---------------------------------------------------------------- //
 
-// [POST] 공유 덱 생성
-app.post('/decks', async (req, res) => {
+// [POST] 공유 덱 생성 (작성자는 토큰의 유저로 고정)
+app.post('/decks', requireAuth, async (req, res) => {
     try {
-        const { deckName, userId, cards, description } = req.body;
-        if (!deckName || !userId || !cards || cards.length === 0) {
-            return res.status(400).json({ error: "덱 이름, 유저 ID, 카드가 누락되었습니다." });
+        const { deckName, cards, description } = req.body;
+        const userId = req.auth.userId;
+        if (!deckName || !Array.isArray(cards) || cards.length === 0) {
+            return res.status(400).json({ error: "덱 이름과 카드가 누락되었습니다." });
+        }
+        if (cards.length > 45) {
+            return res.status(400).json({ error: "덱은 최대 45장까지 등록할 수 있습니다." });
         }
 
-        const newDeck = new Deck({ deckName, userId, cards, description });
+        const newDeck = new Deck({ deckName: String(deckName), userId, cards: cards.map(String), description });
         await newDeck.save();
 
         res.status(201).json({ message: "공유 덱이 등록되었습니다.", deckId: newDeck._id });
@@ -242,26 +285,22 @@ app.post('/decks', async (req, res) => {
     }
 });
 
-// [GET] 전체 공유 덱 리스트 조회
+// [GET] 공유 덱 리스트 조회 (?userId= 로 특정 유저의 덱만 조회 가능)
 app.get('/decks', async (req, res) => {
     try {
-        const decks = await Deck.find().sort({ createdAt: -1 });
+        const filter = typeof req.query.userId === 'string' ? { userId: req.query.userId } : {};
+        const decks = await Deck.find(filter).sort({ createdAt: -1 });
         res.status(200).json(decks);
     } catch (err) {
         res.status(500).json({ error: "덱 목록 로드 중 서버 에러 발생" });
     }
 });
 
-// [DELETE] 공유 덱 삭제
-app.delete('/decks/:deckId', async (req, res) => {
+// [DELETE] 공유 덱 삭제 (본인 덱만)
+app.delete('/decks/:deckId', requireAuth, async (req, res) => {
     try {
         const { deckId } = req.params;
-        const { userId } = req.body; 
-
-        if (!userId) {
-            return res.status(400).json({ error: "유저 ID(userId) 검증 데이터가 필요합니다." });
-        }
-
+        const userId = req.auth.userId;
         const deck = await Deck.findById(deckId);
         if (!deck) {
             return res.status(404).json({ error: "삭제하려는 덱을 찾을 수 없습니다." });
@@ -284,7 +323,14 @@ app.delete('/decks/:deckId', async (req, res) => {
 // 🔊 3. 비동기 음성 인식 및 채점 관련 로직
 // ---------------------------------------------------------------- //
 
-const tasks = {}; // 메모리 기반 비동기 태스크 상태 관리 객체
+const tasks = new Map(); // 메모리 기반 비동기 태스크 상태 (TASK_TTL_MS 후 자동 제거)
+
+setInterval(() => {
+    const now = Date.now();
+    for (const [taskId, task] of tasks) {
+        if (now - task.updatedAt > TASK_TTL_MS) tasks.delete(taskId);
+    }
+}, 60 * 1000).unref();
 
 // 백그라운드 AI 채점 연동 함수
 async function runBackgroundAnalysis(taskId, filePath, concept, prefix, wordNames, defaultPitch) {
@@ -296,9 +342,10 @@ async function runBackgroundAnalysis(taskId, filePath, concept, prefix, wordName
         formData.append('default_pitch', defaultPitch.toString());
         formData.append('target_words', targetWordsString); 
 
-        // 1. FastAPI (AI 분석 전용 서버 5000포트) 연동
-        const pythonResponse = await axios.post('http://localhost:5000/analyze-audio', formData, {
-            headers: formData.getHeaders()
+        // 1. FastAPI (AI 분석 전용 서버) 연동
+        const pythonResponse = await axios.post(`${AI_SERVER_URL}/analyze-audio`, formData, {
+            headers: formData.getHeaders(),
+            timeout: 60 * 1000
         });
 
         const { text_validation, emotions, audio_features } = pythonResponse.data;
@@ -343,64 +390,76 @@ async function runBackgroundAnalysis(taskId, filePath, concept, prefix, wordName
         });
 
         const resultJson = JSON.parse(response.text.trim());
+        const score = Math.round(Number(resultJson.score));
+        if (!Number.isFinite(score)) {
+            throw new Error(`LLM이 유효하지 않은 점수를 반환했습니다: ${resultJson.score}`);
+        }
 
         // 4. 전역 태스크 상태 완료 업데이트
-        tasks[taskId] = {
+        tasks.set(taskId, {
             status: "completed",
-            score: resultJson.score,
-            RecognizedSentence: stt_text,
+            score: Math.min(100, Math.max(1, score)),
+            recognizedSentence: stt_text,
             updatedAt: Date.now()
-        };
-        console.log(`🗑️ [태스크 완료] ID: ${taskId} | 점수: ${resultJson.score}점`);
+        });
+        console.log(`🗑️ [태스크 완료] ID: ${taskId} | 점수: ${score}점`);
 
     } catch (err) {
         console.error(`❌ [태스크 오류] ID: ${taskId} 처리 중 예외 발생:`, err.message);
-        tasks[taskId] = { status: "failed", error: err.message, updatedAt: Date.now() };
+        tasks.set(taskId, { status: "failed", error: err.message, updatedAt: Date.now() });
     } finally {
-        // ⭐ [3분 지연 삭제 타이머 적용]: 상대방 플레이어가 음성을 다운로드할 수 있도록 3분간 파일을 유지한 뒤 자동 삭제합니다.
-        const THREE_MINUTES = 3 * 60 * 1000; 
-
-        setTimeout(() => {
-            if (fs.existsSync(filePath)) {
-                fs.unlink(filePath, (err) => {
-                    if (err) console.error("⏳ [타이머] 임시 오디오 파일 자동 삭제 실패:", err);
-                    else console.log(`🗑️ [타이머 자동 청소] 3분이 경과하여 파일을 삭제했습니다: ${path.basename(filePath)}`);
-                });
-            }
-        }, THREE_MINUTES);
+        // 상대방 플레이어가 음성을 다운로드할 수 있도록 일정 시간 파일을 유지한 뒤 자동 삭제합니다.
+        setTimeout(() => removeFileQuietly(filePath), AUDIO_FILE_TTL_MS).unref();
     }
 }
 
-// [POST] 음성 데이터 업로드 (비동기 처리 등록 창구)
-app.post('/upload-voice-async', upload.single('audio'), async (req, res) => {
+// [POST] 음성 데이터 업로드 (비동기 처리 등록 창구) - 업로드한 유저는 토큰으로 식별
+app.post('/upload-voice-async', requireAuth, (req, res, next) => {
+    upload.single('audio')(req, res, (err) => {
+        if (err) {
+            const status = err.code === 'LIMIT_FILE_SIZE' ? 413 : 400;
+            return res.status(status).json({ error: `음성 업로드 실패: ${err.message}` });
+        }
+        next();
+    });
+}, async (req, res) => {
+    const filePath = req.file?.path;
     try {
-        if (!req.file) return res.status(400).json({ error: "음성 파일(audio)이 전송되지 않았습니다." });
-        if (!req.body.metadata) return res.status(400).json({ error: "메타데이터(metadata)가 누락되었습니다." });
-
-        const metadata = JSON.parse(req.body.metadata);
-        const { userId, concept, prefix, wordNames } = metadata; 
-
-        if (!userId || !concept || !wordNames) {
-            return res.status(400).json({ error: "메타데이터 세부 정보(userId, concept, wordNames)가 부족합니다." });
+        if (!req.file) return res.status(400).json({ error: "음성 파일(audio, wav)이 전송되지 않았습니다." });
+        if (!req.body.metadata) {
+            removeFileQuietly(filePath);
+            return res.status(400).json({ error: "메타데이터(metadata)가 누락되었습니다." });
         }
 
-        const user = await User.findOne({ userId });
-        const defaultPitch = user ? user.defaultPitch : 150.0;
+        let metadata;
+        try {
+            metadata = JSON.parse(req.body.metadata);
+        } catch (e) {
+            removeFileQuietly(filePath);
+            return res.status(400).json({ error: "메타데이터 형식이 올바르지 않습니다." });
+        }
 
-        const taskId = `task_${Date.now()}_${Math.random().toString(36).substr(2, 5)}`;
-        
-        // AWS 퍼블릭 IP 고정 바인딩 규칙 반영 완료
-        const PUBLIC_IP = "3.107.201.71";
-        const audioUrl = `http://${PUBLIC_IP}:${PORT}/uploads/${req.file.filename}`;
+        const { concept, prefix, wordNames } = metadata;
+        if (!concept || !Array.isArray(wordNames) || wordNames.length === 0) {
+            removeFileQuietly(filePath);
+            return res.status(400).json({ error: "메타데이터 세부 정보(concept, wordNames)가 부족합니다." });
+        }
 
-        tasks[taskId] = { status: "processing", audioUrl, updatedAt: Date.now() };
+        const user = await User.findOne({ userId: req.auth.userId });
+        const defaultPitch = user && user.defaultPitch > 0 ? user.defaultPitch : 150.0;
 
-        runBackgroundAnalysis(taskId, req.file.path, concept, prefix, wordNames, defaultPitch);
+        const taskId = `task_${crypto.randomUUID()}`;
+        const audioUrl = `${publicBaseUrl(req)}/uploads/${req.file.filename}`;
+
+        tasks.set(taskId, { status: "processing", audioUrl, updatedAt: Date.now() });
+
+        runBackgroundAnalysis(taskId, filePath, concept, prefix, wordNames, defaultPitch);
 
         res.status(200).json({ taskId, audioUrl });
 
     } catch (err) {
         console.error("음성 업로드 실패:", err);
+        removeFileQuietly(filePath);
         res.status(500).json({ error: "음성 비동기 처리 도중 에러가 발생했습니다." });
     }
 });
@@ -413,10 +472,10 @@ app.get('/evaluation-result', (req, res) => {
         return res.status(400).json({ error: "taskId 쿼리 파라미터가 누락되었습니다." });
     }
 
-    const task = tasks[taskId];
+    const task = tasks.get(taskId);
 
     if (!task) {
-        return res.status(404).json({ error: "요청하신 유효한 태스크 카드를 찾을 수 없습니다." });
+        return res.status(404).json({ status: "failed", message: "요청하신 태스크를 찾을 수 없습니다." });
     }
 
     if (task.status === "processing") {
@@ -427,10 +486,9 @@ app.get('/evaluation-result', (req, res) => {
     }
 
     if (task.status === "failed") {
-        return res.status(500).json({ 
+        return res.status(200).json({ 
             status: "failed", 
-            message: "평가 실패",
-            error: task.error 
+            message: "평가 실패"
         });
     }
 
@@ -438,61 +496,10 @@ app.get('/evaluation-result', (req, res) => {
         status: "completed",
         message: `평가 완료: ${task.score}점`,
         score: task.score,
-        RecognizedSentence: task.RecognizedSentence || "",
+        recognizedSentence: task.recognizedSentence || "",
     });
 });
 
-// ---------------------------------------------------------------- //
-// 🔌 4. 웹소켓 (Socket.io) P2P 방 관리 및 매칭 통신
-// ---------------------------------------------------------------- //
-const rooms = {}; 
-
-io.on('connection', (socket) => {
-    console.log(`🔌 유저 커넥션 연동 완료: ${socket.id}`);
-
-    socket.on('joinRoom', ({ roomId, userId }) => {
-        socket.join(roomId);
-        socket.userId = userId;
-        socket.roomId = roomId;
-
-        if (!rooms[roomId]) {
-            rooms[roomId] = { roomId, players: [], status: "waiting", currentTurn: "" };
-        }
-
-        if (!rooms[roomId].players.find(p => p.userId === userId)) {
-            rooms[roomId].players.push({ userId, socketId: socket.id, isReady: false });
-        }
-
-        console.log(`🏠 [방입장] 유저 ${userId} -> 방 ${roomId}`);
-        io.to(roomId).emit('roomUpdate', rooms[roomId]);
-    });
-
-    socket.on('castSpell', ({ cardName, audioUrl, score }) => {
-        const roomId = socket.roomId;
-        socket.to(roomId).emit('opponentCast', {
-            userId: socket.userId,
-            cardName,
-            audioUrl,
-            score
-        });
-    });
-
-    socket.on('disconnect', () => {
-        console.log(`❌ 유저 커넥션 해제: ${socket.id}`);
-        const roomId = socket.roomId;
-        if (roomId && rooms[roomId]) {
-            rooms[roomId].players = rooms[roomId].players.filter(p => p.socketId !== socket.id);
-            
-            if (rooms[roomId].players.length === 0) {
-                console.log(`🏠 방 ${roomId}이 비었습니다. 방 객체를 메모리에서 제거합니다.`);
-                delete rooms[roomId];
-            } else {
-                io.to(roomId).emit('roomUpdate', rooms[roomId]);
-            }
-        }
-    });
-});
-
-server.listen(PORT, () => {
+app.listen(PORT, () => {
     console.log(`🚀 [서버 개방 완료] 메인 게임 백엔드가 포트 ${PORT}에서 작동 중입니다.`);
 });

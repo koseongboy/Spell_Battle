@@ -30,19 +30,19 @@ namespace DefaultNamespace
         public bool CanGoBack => fullScreenUiHistoryStack.Count > 0;
         
         public void ShowRedAlert( string text ) {
-            UILoader.Instance.ShowUI<string>("RedAlert_Common", text);
+            UILoader.Instance.ShowUI<string>(UIKeys.RedAlert_Common, text);
         }
         
         public void ShowBlackAlert( string text ) {
-            UILoader.Instance.ShowUI<string>("BlackAlert_Common", text);
+            UILoader.Instance.ShowUI<string>(UIKeys.BlackAlert_Common, text);
         }
         
         public void ShowLoading() {
-            UILoader.Instance.ShowUI("Loading_Common");
+            UILoader.Instance.ShowUI(UIKeys.Loading_Common);
         }
         
         public void DoneLoading() {
-            UILoader.Instance.HideUI("Loading_Common");
+            UILoader.Instance.HideUI(UIKeys.Loading_Common);
         }
         
         public void ChangeFullScreen(string target) {
@@ -107,24 +107,24 @@ namespace DefaultNamespace
 
         [ContextMenu("SpellActive Test Start")]
         public void SpellActiveTest() {
-            UILoader.Instance.ShowUI("SpellActive_FullScreen", ("이 멋진 세계에 축복을!", Property.Fire));
+            UILoader.Instance.ShowUI(UIKeys.SpellActive_FullScreen, ("이 멋진 세계에 축복을!", Property.Fire));
         }
 
         [ContextMenu("SpellActive Test Stop")]
         public void SpellActiveStop() {
-            UILoader.Instance.HideUI("SpellActive_FullScreen");
+            UILoader.Instance.HideUI(UIKeys.SpellActive_FullScreen);
         }
 
         
         [ContextMenu("Show Spell UI")]
         public void ShowSpellUI() {
-            UILoader.Instance.ShowUI("Spell_FullScreen", new SpellPayload());
+            UILoader.Instance.ShowUI(UIKeys.Spell_FullScreen, new SpellPayload());
 
         }
 
         [ContextMenu("Show Spell Active UI")]
         public void ShowSpellActiveUI() {
-            UILoader.Instance.ShowUI("SpellActive_FullScreen", ("testtesttesttest", Property.Fire));
+            UILoader.Instance.ShowUI(UIKeys.SpellActive_FullScreen, ("testtesttesttest", Property.Fire));
         }
     }
 }

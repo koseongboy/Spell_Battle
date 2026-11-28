@@ -13,8 +13,14 @@ namespace DefaultNamespace
         [SerializeField] private TextMeshProUGUI txt_score;
         
         public void ReceiveData(TaskStatusResponse result) {
-            txt_sentense.text = result.recognizedSentence;
-            txt_score.text = result.score.ToString();
+            if (result.IsCompleted) {
+                txt_sentense.text = result.Sentence;
+                txt_score.text = result.score.ToString();
+            }
+            else {
+                txt_sentense.text = "채점에 실패했습니다.";
+                txt_score.text = "0";
+            }
         }
 
         public void PlayRecord() {
@@ -34,7 +40,7 @@ namespace DefaultNamespace
 
         public void Rollback() {
             // 그냥 현재 UI를 닫기. 그럼 뒤에 있는 Spell UI가 나옴.
-            UILoader.Instance.HideUI("SpellResult_FullScreen");
+            UILoader.Instance.HideUI(UIKeys.SpellResult_FullScreen);
         }
     }
 }

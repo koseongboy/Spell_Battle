@@ -119,7 +119,14 @@ namespace DefaultNamespace
         }
 
         public async void StopRecording() {
-            await SpellController.Instance.EndRecording();
+            try {
+                await SpellController.Instance.EndRecording();
+            }
+            catch (Exception e) {
+                Debug.LogError($"[Spell UI] 녹음 처리 중 오류: {e}");
+                CommonUIController.Instance.DoneLoading();
+                CommonUIController.Instance.ShowRedAlert("녹음 처리 중 오류가 발생했습니다. 다시 시도해주세요.");
+            }
         }
         
         // 풀 piece 모두 반납하는 함수. 초기화용.

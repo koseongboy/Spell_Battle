@@ -26,7 +26,7 @@ namespace DefaultNamespace
         }
 
         public void OnClick() {
-            UILoader.Instance.ShowUI("StatusDetail_Popup");
+            UILoader.Instance.ShowUI(UIKeys.StatusDetail_Popup);
         }
     }
 }

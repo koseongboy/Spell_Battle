@@ -101,7 +101,7 @@ namespace DefaultNamespace
                 hoverCoroutine = null;
             }
             
-            UILoader.Instance.HideUI("CardDetailInGame_Popup");
+            UILoader.Instance.HideUI(UIKeys.CardDetailInGame_Popup);
         }
 
         // 3. 카드를 클릭했을 때
@@ -143,7 +143,7 @@ namespace DefaultNamespace
         // ==========================================
         private void ShowDetailWindow()
         {
-            UILoader.Instance.ShowUI("CardDetailInGame_Popup", cardData.uiData);
+            UILoader.Instance.ShowUI(UIKeys.CardDetailInGame_Popup, cardData.uiData);
         }
     }
 }

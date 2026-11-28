@@ -33,6 +33,7 @@ namespace Models.CardModels
         public override void OnDestroy()
         {
             serverHand.CollectionChanged -= OnServerHandChanged;
+            base.OnDestroy();
         }
 
         private void OnServerHandChanged(object sender, NotifyCollectionChangedEventArgs e)
@@ -72,6 +73,23 @@ namespace Models.CardModels
             return false;
         }
         
+        // ==========================================
+        // 🔍 [서버 영역] 제출된 카드들이 실제 손패에 있는지 검증 (중복 카드 장수까지 고려)
+        // ==========================================
+        public bool ServerHandContainsAll(IReadOnlyList<int> cardIds)
+        {
+            if (!IsServer || cardIds == null) return false;
+
+            var remaining = new List<int>(serverHand);
+            foreach (int id in cardIds)
+            {
+                if (!remaining.Remove(id)) return false;
+            }
+            return true;
+        }
+
+        public IReadOnlyList<int> ServerHand => serverHand;
+
         // ==========================================
         // 📤 [서버 영역] 손패에서 무작위 카드 하나를 버리고 그 ID를 반환
         // ==========================================

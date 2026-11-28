@@ -42,7 +42,7 @@ namespace DefaultNamespace {
     public class AuthManager : MonoBehaviour {
         public static AuthManager Instance { get; private set; }
 
-        [Header("서버 주소")] public string serverURL = "http://3.107.201.71:3000";
+        public string serverURL => ServerConfig.BaseUrl;
 
         void Awake() {
             if (Instance == null) Instance = this;
